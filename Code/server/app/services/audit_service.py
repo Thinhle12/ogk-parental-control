@@ -1,5 +1,6 @@
 import json
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import AuditLog
@@ -33,3 +34,17 @@ def record(
     db.add(row)
     db.flush()
     return row
+
+
+def list_logs(
+    db: Session, child_id: int, target_type: str | None = None, limit: int = 50, offset: int = 0
+) -> tuple[list[AuditLog], int]:
+    """Read-only, newest first, with the total matching count. Audit rows are never updated or deleted."""
+    conds = [AuditLog.child_id == child_id]
+    if target_type:
+        conds.append(AuditLog.target_type == target_type)
+    total = db.scalar(select(func.count()).select_from(AuditLog).where(*conds)) or 0
+    rows = db.scalars(
+        select(AuditLog).where(*conds).order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).offset(offset)
+    )
+    return list(rows), total

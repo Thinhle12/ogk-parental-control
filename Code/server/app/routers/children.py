@@ -5,7 +5,7 @@ from app.database import get_db
 from app.models import Parent
 from app.schemas.children import ChildCreate, ChildOut
 from app.security.rbac import client_ip, require_parent
-from app.services import child_service
+from app.services import child_service, retention_service
 
 router = APIRouter(prefix="/children", tags=["children"])
 
@@ -20,3 +20,10 @@ def create_child(
 @router.get("", response_model=list[ChildOut])
 def list_children(parent: Parent = Depends(require_parent), db: Session = Depends(get_db)):
     return child_service.list_children(db, parent.id)
+
+
+@router.post("/{child_id}/erase-data")
+def erase_data(child_id: int, request: Request, parent: Parent = Depends(require_parent), db: Session = Depends(get_db)):
+    deleted = retention_service.erase_child_data(db, parent.id, child_id, client_ip(request))
+    db.commit()
+    return {"deleted_events": deleted}

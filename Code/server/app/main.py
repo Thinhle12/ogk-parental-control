@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -9,6 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.config import Settings, get_settings
 from app.database import Base, make_engine
 from app.errors import DomainError
+from app.routers import audit as audit_router
 from app.routers import auth as auth_router
 from app.routers import children as children_router
 from app.routers import commands as commands_router
@@ -20,6 +22,7 @@ from app.routers import policy as policy_router
 from app.routers import requests as requests_router
 from app.routers import reports as reports_router
 from app.services.auth_service import LoginRateLimiter
+from app.services.retention_service import retention_loop
 from app.security.signing import load_private_key
 
 
@@ -29,8 +32,15 @@ def _error(status: int, error_code: str, message: str) -> JSONResponse:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    # Background retention task will be started here (Task 13).
-    yield
+    task = asyncio.create_task(retention_loop(app.state.SessionLocal, app.state.settings.retention_days))
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -79,5 +89,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(events_router.router)
     app.include_router(requests_router.router)
     app.include_router(reports_router.router)
+    app.include_router(audit_router.router)
 
     return app
