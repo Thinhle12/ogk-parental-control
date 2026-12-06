@@ -84,6 +84,7 @@ def test_policy_id_of_own_child_kept_foreign_dropped(parent_client, child, dev, 
     post_policy(parent_client, other, make_rules())
     foreign = db.scalars(select(Policy.id).where(Policy.child_id == other)).first()
     post(dev, [ev(1, policy_id=pid), ev(2, policy_id=foreign), ev(3, policy_id=99999)])
+    db.rollback()  # end this session's read transaction so it sees the committed events
     rows = {e.idempotency_key: e.policy_id for e in db.scalars(select(Event))}
     assert rows == {"key-00000001": pid, "key-00000002": None, "key-00000003": None}
 

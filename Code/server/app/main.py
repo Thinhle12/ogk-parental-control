@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -70,6 +71,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()
         ]
         return _error(422, "VALIDATION_ERROR", "; ".join(parts) or "Invalid request")
+
+    @app.exception_handler(OperationalError)
+    async def _db_busy(_: Request, exc: OperationalError):
+        # SQLite 'database is locked' (lost a write race on a stale snapshot): the client may simply retry
+        if "locked" in str(exc.orig).lower():
+            return _error(503, "DB_BUSY", "Database busy, retry")
+        return _error(500, "INTERNAL_ERROR", "Internal server error")
 
     @app.exception_handler(Exception)
     async def _unhandled(_: Request, exc: Exception):

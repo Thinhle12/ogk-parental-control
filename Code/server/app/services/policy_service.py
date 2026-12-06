@@ -2,7 +2,7 @@ import json
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from ogk_shared.policy_schema import PolicyRules, canonical_json
@@ -41,7 +41,7 @@ def create_policy(
     db.add(policy)
     try:
         db.flush()
-    except IntegrityError:
+    except (IntegrityError, OperationalError):  # OperationalError: SQLite 'database is locked' on a stale snapshot
         db.rollback()
         raise DomainError(409, "POLICY_CONFLICT", "Policy was updated concurrently; retry") from None
     audit_service.record(
