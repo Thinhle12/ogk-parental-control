@@ -43,14 +43,15 @@ Server cần HTTPS (cookie phiên có cờ `Secure`). Trong lab dùng chứng ch
 ## Lưu ý vận hành
 
 - **Không có migration** (không dùng Alembic). Đổi schema thì xoá DB dev (`ogk.db`) rồi chạy lại.
-- **Rate limit đăng nhập và khoá tài khoản chỉ nằm trong bộ nhớ process**: chỉ đúng khi chạy 1 instance (lab).
+- **Rate limit theo IP (đăng nhập và đăng ký) chỉ nằm trong bộ nhớ process**: chỉ đúng khi chạy 1 instance (lab). Khoá tài khoản (5 lần sai -> 15 phút) lưu trong DB (`parents.locked_until`) nên không mất khi restart.
+- **Khoá ký chính sách:** nếu không đặt `OGK_SIGNING_KEY_B64`, server tự sinh file khoá (mặc định `./data/signing_key.b64`, tương đối theo thư mục chạy) và ghi cảnh báo log `ogk.signing`. Hãy sao lưu khoá này; đặt `OGK_SIGNING_KEY_FILE` là đường dẫn tuyệt đối hoặc dùng `OGK_SIGNING_KEY_B64`. Agent ghim (pin) public key tương ứng, mất khoá = mọi agent đã ghép phải ghép lại.
 - `POST /enroll/claim` và `POST /enroll/refresh` không cần xác thực và không giới hạn tần suất (mã ghép 8 ký tự, hạn 10 phút, dùng 1 lần).
 
 ## Quy ước chung
 
 - Lỗi nghiệp vụ trả body phẳng `{"error_code": ..., "message": ...}`. Lỗi chưa xử lý -> 500 `INTERNAL_ERROR` (không traceback); lỗi validate -> 422 `VALIDATION_ERROR`.
 - **IDOR:** tài nguyên không thuộc người gọi luôn trả **404** `NOT_FOUND`, không bao giờ 403.
-- Datetime lưu DB là naive UTC; mọi nơi lấy "bây giờ" gọi `app.clock.utcnow()`.
+- Datetime lưu DB là naive UTC, response trả ISO-8601 có hậu tố `Z`; mọi nơi lấy "bây giờ" gọi `app.clock.utcnow()`.
 - Mật khẩu: Argon2id, tối thiểu 10 ký tự; sai 5 lần -> khoá 15 phút.
 - Phụ huynh: cookie `session` (HttpOnly, Secure, SameSite=Lax, 12 giờ) + cookie `csrf_token`; mọi request ghi phải có header `X-CSRF-Token` khớp.
 - Thiết bị: Bearer access token 15 phút, refresh token 30 ngày (xoay mỗi lần refresh), chỉ lưu SHA-256.
@@ -69,6 +70,7 @@ Vai trò: **parent** (cookie phiên + CSRF khi ghi), **device** (Bearer token c�
 | `POST /auth/logout` | parent | Đăng xuất |
 | `POST /children` | parent | Tạo trẻ |
 | `GET /children` | parent | Danh sách trẻ của mình |
+| `GET /children/{child_id}/devices` | parent | Danh sách thiết bị của trẻ (id, name, enrolled_at, last_seen_at, revoked_at) |
 | `POST /children/{child_id}/erase-data` | parent | Xoá dữ liệu sự kiện của trẻ |
 | `POST /enroll/pairing-codes` | parent | Tạo mã ghép (có thể kèm `child_id`) |
 | `POST /enroll/claim` | public | Thiết bị đổi mã ghép lấy token (không kèm `child_id` thì cần `child_name` + `birth_year`) |
@@ -103,7 +105,8 @@ Vai trò: **parent** (cookie phiên + CSRF khi ghi), **device** (Bearer token c�
 
 ## Phán quyết khi triển khai
 
-- Service chỉ `flush`; router `commit` một lần mỗi request (`create_command`, `audit_service.record`, `add_child` chỉ flush).
+- Các service **chỉ flush** (để ghép chung một transaction, router `commit`): `audit_service.record`, `child_service.add_child`, `command_service.create_command`, `event_service.ingest_events`, `request_service.create_request` / `resolve_request`, `retention_service.erase_child_data`. Các service còn lại tự `commit`.
+- SQLite dùng transaction thật (`isolation_level=None` + `BEGIN` tường minh) để savepoint rollback cùng transaction ngoài; ghi đua trên snapshot cũ báo `database is locked` -> 503 `DB_BUSY` (hoặc 409/401 ở các chỗ đã xử lý).
 - Tạo chính sách đồng thời trùng version -> 409 `POLICY_CONFLICT`.
 - Heartbeat đánh dấu lệnh là đã giao ngay khi trả về; agent phải thực thi lệnh idempotent theo id lệnh (phản hồi bị mất sẽ không được giao lại).
 - Dependency test client là `httpx2` (TestClient của Starlette 1.x cảnh báo với `httpx`).
