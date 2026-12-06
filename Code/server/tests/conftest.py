@@ -67,3 +67,26 @@ def device(db):
     db.add_all([parent, child, dev])
     db.commit()
     return dev
+
+
+PARENT_PASSWORD = "correct-horse-battery"
+
+
+@pytest.fixture
+def make_parent_client(client):
+    """Factory: register + login a parent on the shared app; returns a TestClient with its own cookie jar
+    and the X-CSRF-Token header preset. Extra clients never dispose the engine."""
+
+    def _make(email: str = "parent@example.com") -> TestClient:
+        c = TestClient(client.app, base_url="https://testserver", raise_server_exceptions=False)
+        assert c.post("/auth/register", json={"email": email, "password": PARENT_PASSWORD}).status_code == 201
+        assert c.post("/auth/login", json={"email": email, "password": PARENT_PASSWORD}).status_code == 200
+        c.headers["X-CSRF-Token"] = c.cookies.get("csrf_token")
+        return c
+
+    return _make
+
+
+@pytest.fixture
+def parent_client(make_parent_client):
+    return make_parent_client()

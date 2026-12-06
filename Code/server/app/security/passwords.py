@@ -8,4 +8,7 @@ def hash_password(plain: str) -> str:
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return _ctx.verify(plain, hashed)
+    try:
+        return _ctx.verify(plain, hashed)
+    except (ValueError, TypeError):  # malformed / unknown hash format
+        return False

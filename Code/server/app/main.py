@@ -4,10 +4,14 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import sessionmaker
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import Settings, get_settings
 from app.database import Base, make_engine
 from app.errors import DomainError
+from app.routers import auth as auth_router
+from app.routers import children as children_router
+from app.services.auth_service import LoginRateLimiter
 from app.security.signing import load_private_key
 
 
@@ -29,10 +33,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.SessionLocal = sessionmaker(bind=app.state.engine, expire_on_commit=False)
     Base.metadata.create_all(app.state.engine)
     app.state.private_key = load_private_key(settings)
+    app.state.login_limiter = LoginRateLimiter(settings.login_rate_limit)
 
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError):
         return _error(exc.status, exc.error_code, exc.message)
+
+    _http_codes = {401: "NOT_AUTHENTICATED", 404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED"}
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(_: Request, exc: StarletteHTTPException):
+        code = _http_codes.get(exc.status_code, f"HTTP_{exc.status_code}")
+        return _error(exc.status_code, code, str(exc.detail))
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError):
@@ -48,5 +60,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/health")
     def health():
         return {"status": "ok"}
+
+    app.include_router(auth_router.router)
+    app.include_router(children_router.router)
 
     return app
