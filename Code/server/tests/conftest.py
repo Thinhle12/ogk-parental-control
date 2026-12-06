@@ -1,6 +1,10 @@
 from datetime import datetime, timedelta
 
+import base64
+
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 from app import clock
@@ -10,7 +14,13 @@ from app.main import create_app
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(database_url=f"sqlite:///{tmp_path / 'test.db'}", signing_key_b64=None)
+    raw = Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()
+    )
+    return Settings(
+        database_url=f"sqlite:///{tmp_path / 'test.db'}",
+        signing_key_b64=base64.b64encode(raw).decode("ascii"),
+    )
 
 
 @pytest.fixture

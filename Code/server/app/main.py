@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import Settings, get_settings
 from app.database import Base, make_engine
 from app.errors import DomainError
+from app.security.signing import load_private_key
 
 
 def _error(status: int, error_code: str, message: str) -> JSONResponse:
@@ -27,6 +28,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = make_engine(settings.database_url)
     app.state.SessionLocal = sessionmaker(bind=app.state.engine, expire_on_commit=False)
     Base.metadata.create_all(app.state.engine)
+    app.state.private_key = load_private_key(settings)
 
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError):
