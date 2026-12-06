@@ -13,7 +13,8 @@ def get_owned_child(db: Session, parent_id: int, child_id: int) -> Child:
     return child
 
 
-def create_child(db: Session, parent_id: int, name: str, birth_year: int, ip: str | None) -> Child:
+def add_child(db: Session, parent_id: int, name: str, birth_year: int, ip: str | None) -> Child:
+    """Creates the child and its audit row (flushed, not committed): the caller commits."""
     child = Child(parent_id=parent_id, name=name, birth_year=birth_year)
     db.add(child)
     db.flush()
@@ -29,6 +30,11 @@ def create_child(db: Session, parent_id: int, name: str, birth_year: int, ip: st
         new={"name": name, "birth_year": birth_year},
         ip=ip,
     )
+    return child
+
+
+def create_child(db: Session, parent_id: int, name: str, birth_year: int, ip: str | None) -> Child:
+    child = add_child(db, parent_id, name, birth_year, ip)
     db.commit()
     return child
 

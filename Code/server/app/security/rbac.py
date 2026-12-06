@@ -48,7 +48,7 @@ def require_device(request: Request, db: Session = Depends(get_db)) -> Device:
 
 def require_reader(child_id: int, request: Request, db: Session = Depends(get_db)) -> int:
     """Read access to a child's data: the owning parent (cookie) or a device enrolled for that child (Bearer)."""
-    if request.headers.get("Authorization"):
+    if request.headers.get("Authorization", "").partition(" ")[0].lower() == "bearer":
         if require_device(request, db).child_id != child_id:
             raise not_found("Child")
     else:

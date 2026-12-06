@@ -198,3 +198,18 @@ def test_wrong_method_is_flat_405(client):
     assert r.status_code == 405
     assert r.json()["error_code"] == "METHOD_NOT_ALLOWED"
     assert set(r.json()) == {"error_code", "message"}
+
+
+def test_limiter_sweeps_stale_ips(monkeypatch):
+    from app.services import auth_service
+    from app.services.auth_service import LoginRateLimiter
+
+    t = {"v": 100.0}
+    monkeypatch.setattr(auth_service.time, "monotonic", lambda: t["v"])
+    lim = LoginRateLimiter(limit=1000, window_sec=10)
+    for i in range(10):
+        lim.check(f"10.0.0.{i}")
+    t["v"] = 500.0
+    for _ in range(LoginRateLimiter.SWEEP_EVERY):
+        lim.check("1.1.1.1")
+    assert list(lim._hits) == ["1.1.1.1"]

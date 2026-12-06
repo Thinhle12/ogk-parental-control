@@ -1,6 +1,8 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.schemas.children import check_birth_year_not_future
 
 
 class PairingCodeCreate(BaseModel):
@@ -18,6 +20,8 @@ class ClaimRequest(BaseModel):
     device_name: str = Field(min_length=1, max_length=100)
     child_name: str | None = Field(default=None, min_length=1, max_length=100)
     birth_year: int | None = Field(default=None, ge=2000)
+
+    _not_future = field_validator("birth_year")(check_birth_year_not_future)
 
 
 class ClaimOut(BaseModel):

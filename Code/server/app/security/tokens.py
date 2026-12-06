@@ -25,7 +25,7 @@ def _invalid() -> DomainError:
     return DomainError(401, "TOKEN_INVALID", "Token is invalid")
 
 
-def issue_device_tokens(db: Session, device_id: int) -> tuple[str, str, DeviceToken]:
+def issue_device_tokens(db: Session, device_id: int, commit: bool = True) -> tuple[str, str, DeviceToken]:
     access, refresh = generate_token(), generate_token()
     now = clock.utcnow()
     row = DeviceToken(
@@ -36,7 +36,10 @@ def issue_device_tokens(db: Session, device_id: int) -> tuple[str, str, DeviceTo
         refresh_expires_at=now + REFRESH_TTL,
     )
     db.add(row)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return access, refresh, row
 
 

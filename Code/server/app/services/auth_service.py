@@ -20,15 +20,26 @@ LOCK_DURATION = timedelta(minutes=15)
 class LoginRateLimiter:
     """In-memory sliding window per IP; every login attempt counts."""
 
+    SWEEP_EVERY = 100
+
     def __init__(self, limit: int, window_sec: int = 900):
         self.limit = limit
         self.window = window_sec
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
+        self._calls = 0
 
     def check(self, ip: str) -> None:
         now = time.monotonic()
         with self._lock:
+            self._calls += 1
+            if self._calls % self.SWEEP_EVERY == 0:
+                for key in list(self._hits):
+                    q = self._hits[key]
+                    while q and now - q[0] >= self.window:
+                        q.popleft()
+                    if not q:
+                        del self._hits[key]
             hits = self._hits[ip]
             while hits and now - hits[0] >= self.window:
                 hits.popleft()

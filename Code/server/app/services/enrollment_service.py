@@ -10,6 +10,7 @@ from app.errors import DomainError, not_found
 from app.models import Child, Device, PairingCode
 from app.security.tokens import issue_device_tokens, revoke_device_tokens
 from app.services import audit_service
+from app.services import child_service
 from app.services.child_service import get_owned_child
 
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
@@ -68,9 +69,7 @@ def claim(
         raise DomainError(409, "PAIRING_CODE_USED", "Pairing code already used")
     child_id = row.child_id
     if child_id is None:
-        child = Child(parent_id=row.parent_id, name=child_name, birth_year=birth_year)
-        db.add(child)
-        db.flush()
+        child = child_service.add_child(db, row.parent_id, child_name, birth_year, None)
         child_id = child.id
     device = Device(
         child_id=child_id,
@@ -92,8 +91,8 @@ def claim(
         new={"device_name": device_name, "pairing_code_id": row.id},
         ip=None,
     )
+    access, refresh, _ = issue_device_tokens(db, device.id, commit=False)
     db.commit()
-    access, refresh, _ = issue_device_tokens(db, device.id)
     return device, access, refresh
 
 

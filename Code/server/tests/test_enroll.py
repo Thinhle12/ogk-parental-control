@@ -189,3 +189,35 @@ def test_require_reader_parent_device_and_others(
     assert device_client(access).get(f"/_read/{child + 100}").status_code == 404
     assert parent_client_b.get(f"/_read/{child}").status_code == 404
     assert client.get(f"/_read/{child}").status_code == 401
+
+
+def test_claim_creating_child_writes_child_create_audit(parent_client, client, db):
+    r = _claim(client, _code(parent_client), child_name="Mai", birth_year=2014)
+    log = db.query(AuditLog).filter_by(action="child.create").one()
+    assert log.target_id == r.json()["child_id"] and log.actor_type == "parent"
+
+
+def test_claim_future_birth_year_rejected(parent_client, client):
+    r = _claim(client, _code(parent_client), child_name="Mai", birth_year=2099)
+    assert r.status_code == 422
+
+
+def test_claim_failure_issuing_tokens_leaves_code_unburned(parent_client, client, db, monkeypatch):
+    from app.services import enrollment_service as es
+
+    code = _code(parent_client)
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(es, "issue_device_tokens", boom)
+    assert _claim(client, code, child_name="Mai", birth_year=2014).status_code == 500
+    monkeypatch.undo()
+    assert db.query(PairingCode).filter_by(code=code).one().used_at is None
+    assert db.query(Device).count() == 0
+
+
+def test_reader_ignores_non_bearer_authorization(client, parent_client, child):
+    _add_probe_routes(client.app)
+    r = parent_client.get(f"/_read/{child}", headers={"Authorization": "Basic x"})
+    assert r.status_code == 200
