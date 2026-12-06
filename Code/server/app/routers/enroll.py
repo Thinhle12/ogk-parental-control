@@ -1,0 +1,48 @@
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.orm import Session
+
+from app import clock
+from app.database import get_db
+from app.models import Parent
+from app.schemas.enroll import (
+    ClaimOut,
+    ClaimRequest,
+    PairingCodeCreate,
+    PairingCodeOut,
+    RefreshOut,
+    RefreshRequest,
+)
+from app.security.rbac import client_ip, require_parent
+from app.security.tokens import ACCESS_TTL, rotate_refresh_token
+from app.services import enrollment_service
+
+router = APIRouter(prefix="/enroll", tags=["enroll"])
+
+
+@router.post("/pairing-codes", status_code=201, response_model=PairingCodeOut)
+def create_pairing_code(
+    body: PairingCodeCreate, request: Request, parent: Parent = Depends(require_parent), db: Session = Depends(get_db)
+):
+    return enrollment_service.create_pairing_code(db, parent.id, body.child_id, client_ip(request))
+
+
+@router.post("/claim", status_code=201, response_model=ClaimOut)
+def claim(body: ClaimRequest, db: Session = Depends(get_db)):
+    device, access, refresh = enrollment_service.claim(
+        db, body.code, body.fingerprint, body.device_name, body.child_name, body.birth_year
+    )
+    return ClaimOut(
+        device_id=device.id,
+        child_id=device.child_id,
+        access_token=access,
+        refresh_token=refresh,
+        access_expires_at=clock.utcnow() + ACCESS_TTL,
+    )
+
+
+@router.post("/refresh", response_model=RefreshOut)
+def refresh(body: RefreshRequest, db: Session = Depends(get_db)):
+    access, new_refresh = rotate_refresh_token(db, body.refresh_token)
+    return RefreshOut(
+        access_token=access, refresh_token=new_refresh, access_expires_at=clock.utcnow() + ACCESS_TTL
+    )

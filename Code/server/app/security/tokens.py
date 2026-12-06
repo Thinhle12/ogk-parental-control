@@ -42,15 +42,18 @@ def issue_device_tokens(db: Session, device_id: int) -> tuple[str, str, DeviceTo
 
 def authenticate_access_token(db: Session, token: str) -> Device:
     row = db.scalar(select(DeviceToken).where(DeviceToken.access_token_hash == hash_token(token)))
-    if row is None or row.revoked_at is not None:
+    if row is None:
         raise _invalid()
-    if row.access_expires_at <= clock.utcnow():
-        raise DomainError(401, "TOKEN_EXPIRED", "Access token expired")
     device = db.get(Device, row.device_id)
     if device is None:
         raise _invalid()
+    # checked before the token's own revocation: revoking a device also revokes its tokens
     if device.revoked_at is not None:
         raise DomainError(401, "DEVICE_REVOKED", "Device has been revoked")
+    if row.revoked_at is not None:
+        raise _invalid()
+    if row.access_expires_at <= clock.utcnow():
+        raise DomainError(401, "TOKEN_EXPIRED", "Access token expired")
     return device
 
 

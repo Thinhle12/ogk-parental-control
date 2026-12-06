@@ -93,3 +93,42 @@ def make_parent_client(client, request):
 @pytest.fixture
 def parent_client(make_parent_client):
     return make_parent_client()
+
+
+@pytest.fixture
+def parent_client_b(make_parent_client):
+    return make_parent_client("parent-b@example.com")
+
+
+@pytest.fixture
+def child(parent_client):
+    r = parent_client.post("/children", json={"name": "Bin", "birth_year": 2015})
+    assert r.status_code == 201
+    return r.json()["id"]
+
+
+@pytest.fixture
+def child_of_a(child):
+    return child
+
+
+@pytest.fixture
+def device_client(client):
+    """Factory: TestClient carrying `Authorization: Bearer <access>` on the shared app."""
+
+    def _make(access: str) -> TestClient:
+        c = TestClient(client.app, base_url="https://testserver", raise_server_exceptions=False)
+        c.headers["Authorization"] = f"Bearer {access}"
+        return c
+
+    return _make
+
+
+@pytest.fixture
+def enrolled_device(parent_client, client, child):
+    """Pairs a device to `child`; returns (device_id, access_token, refresh_token)."""
+    code = parent_client.post("/enroll/pairing-codes", json={"child_id": child}).json()["code"]
+    r = client.post("/enroll/claim", json={"code": code, "fingerprint": "fp-1", "device_name": "PC"})
+    assert r.status_code == 201
+    body = r.json()
+    return body["device_id"], body["access_token"], body["refresh_token"]

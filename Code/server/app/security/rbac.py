@@ -4,9 +4,12 @@ from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.errors import DomainError
-from app.models import Parent
+from app.errors import DomainError, not_found
+from app.models import Device, Parent
 from app.security import sessions
+from app.security.tokens import authenticate_access_token
+from app.services.child_service import get_owned_child
+from app.services.enrollment_service import get_owned_device  # noqa: F401  (re-exported)
 
 SAFE_METHODS = {"GET", "HEAD"}
 
@@ -34,3 +37,20 @@ def require_parent(request: Request, db: Session = Depends(get_db)) -> Parent:
     if parent is None:
         raise _unauth()
     return parent
+
+
+def require_device(request: Request, db: Session = Depends(get_db)) -> Device:
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise _unauth()
+    return authenticate_access_token(db, token.strip())
+
+
+def require_reader(child_id: int, request: Request, db: Session = Depends(get_db)) -> int:
+    """Read access to a child's data: the owning parent (cookie) or a device enrolled for that child (Bearer)."""
+    if request.headers.get("Authorization"):
+        if require_device(request, db).child_id != child_id:
+            raise not_found("Child")
+    else:
+        get_owned_child(db, require_parent(request, db).id, child_id)
+    return child_id

@@ -11,6 +11,8 @@ from app.database import Base, make_engine
 from app.errors import DomainError
 from app.routers import auth as auth_router
 from app.routers import children as children_router
+from app.routers import devices as devices_router
+from app.routers import enroll as enroll_router
 from app.services.auth_service import LoginRateLimiter
 from app.security.signing import load_private_key
 
@@ -63,5 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth_router.router)
     app.include_router(children_router.router)
+    app.include_router(enroll_router.router)
+    app.include_router(devices_router.router)
 
     return app
