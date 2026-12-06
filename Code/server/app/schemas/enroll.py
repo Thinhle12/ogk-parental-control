@@ -1,8 +1,8 @@
-from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.children import check_birth_year_not_future
+from app.schemas.common import UtcDatetime
 
 
 class PairingCodeCreate(BaseModel):
@@ -11,7 +11,7 @@ class PairingCodeCreate(BaseModel):
 
 class PairingCodeOut(BaseModel):
     code: str
-    expires_at: datetime
+    expires_at: UtcDatetime
 
 
 class ClaimRequest(BaseModel):
@@ -29,7 +29,7 @@ class ClaimOut(BaseModel):
     child_id: int
     access_token: str
     refresh_token: str
-    access_expires_at: datetime
+    access_expires_at: UtcDatetime
 
 
 class RefreshRequest(BaseModel):
@@ -39,4 +39,4 @@ class RefreshRequest(BaseModel):
 class RefreshOut(BaseModel):
     access_token: str
     refresh_token: str
-    access_expires_at: datetime
+    access_expires_at: UtcDatetime

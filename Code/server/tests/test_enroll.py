@@ -117,7 +117,7 @@ def test_pairing_code_requires_auth_and_csrf(client, parent_client):
 
 def test_pairing_code_expiry_returned(parent_client, frozen_now):
     r = parent_client.post("/enroll/pairing-codes", json={})
-    assert r.json()["expires_at"].startswith("2026-01-01T12:10:00")
+    assert r.json()["expires_at"] == "2026-01-01T12:10:00Z"
 
 
 def test_refresh_reuse_rejected_new_pair_works(client, enrolled_device):
@@ -221,3 +221,21 @@ def test_reader_ignores_non_bearer_authorization(client, parent_client, child):
     _add_probe_routes(client.app)
     r = parent_client.get(f"/_read/{child}", headers={"Authorization": "Basic x"})
     assert r.status_code == 200
+
+
+def test_response_datetimes_are_explicit_utc(parent_client, enrolled_device, child, frozen_now):
+    device_id, access, _ = enrolled_device
+    from fastapi.testclient import TestClient
+
+    assert parent_client.post("/commands", json={"device_id": device_id, "type": "lock_now"}).status_code == 201
+    d = TestClient(parent_client.app, base_url="https://testserver", raise_server_exceptions=False)
+    d.headers["Authorization"] = f"Bearer {access}"
+    hb = d.post("/heartbeat", json={"quota_used_today_sec": 0, "status": "ok"}).json()
+    assert hb["pending_commands"][0]["created_at"] == "2026-01-01T12:00:00Z"
+    assert d.post("/requests", json={"type": "extend_time", "message": "x"}).status_code == 201
+    reqs = parent_client.get(f"/requests?child_id={child}").json()
+    assert reqs[0]["created_at"].endswith("Z") and reqs[0]["resolved_at"] is None
+    audit = parent_client.get(f"/audit?child_id={child}").json()
+    assert audit["items"][0]["created_at"].endswith("Z")
+    summary = parent_client.get(f"/reports/summary?child_id={child}").json()
+    assert all(r["created_at"].endswith("Z") for r in summary["recent_requests"]) and summary["recent_requests"]

@@ -1,7 +1,7 @@
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel
+from app.schemas.common import UtcDatetime
 
 
 class Bucket(BaseModel):
@@ -25,7 +25,7 @@ class RecentRequest(BaseModel):
     status: str
     message: str | None
     response_message: str | None
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class SummaryOut(BaseModel):

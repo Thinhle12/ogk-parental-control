@@ -1,9 +1,9 @@
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ogk_shared.enums import RequestType
+from app.schemas.common import UtcDatetime
 
 
 class RequestCreate(BaseModel):
@@ -31,6 +31,6 @@ class RequestOut(BaseModel):
     type: str
     message: str | None
     status: str
-    created_at: datetime
-    resolved_at: datetime | None
+    created_at: UtcDatetime
+    resolved_at: UtcDatetime | None
     response_message: str | None

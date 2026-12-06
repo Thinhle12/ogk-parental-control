@@ -1,7 +1,7 @@
-from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
+from app.schemas.common import UtcDatetime
 
 
 class HeartbeatIn(BaseModel):
@@ -14,7 +14,7 @@ class PendingCommand(BaseModel):
     id: int
     type: str
     payload: dict[str, Any]
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class HeartbeatOut(BaseModel):

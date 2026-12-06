@@ -1,6 +1,6 @@
-from datetime import datetime
 
 from pydantic import BaseModel
+from app.schemas.common import UtcDatetime
 
 
 class AuditItemOut(BaseModel):
@@ -12,7 +12,7 @@ class AuditItemOut(BaseModel):
     old_value: dict | None
     new_value: dict | None
     ip_address: str | None
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class AuditListOut(BaseModel):

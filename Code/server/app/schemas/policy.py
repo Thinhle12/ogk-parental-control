@@ -1,8 +1,8 @@
-from datetime import datetime
 
 from pydantic import BaseModel
 
 from ogk_shared.policy_schema import PolicyRules
+from app.schemas.common import UtcDatetime
 
 
 class PolicyCreate(BaseModel):
@@ -26,7 +26,7 @@ class PolicyCurrent(BaseModel):
 class PolicyHistoryItem(BaseModel):
     version: int
     created_by_parent_id: int | None
-    created_at: datetime
+    created_at: UtcDatetime
     is_active: bool
 
     model_config = {"from_attributes": True}
