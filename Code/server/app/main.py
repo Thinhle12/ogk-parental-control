@@ -18,6 +18,7 @@ from app.routers import events as events_router
 from app.routers import heartbeat as heartbeat_router
 from app.routers import policy as policy_router
 from app.routers import requests as requests_router
+from app.routers import reports as reports_router
 from app.services.auth_service import LoginRateLimiter
 from app.security.signing import load_private_key
 
@@ -77,5 +78,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(heartbeat_router.router)
     app.include_router(events_router.router)
     app.include_router(requests_router.router)
+    app.include_router(reports_router.router)
 
     return app
