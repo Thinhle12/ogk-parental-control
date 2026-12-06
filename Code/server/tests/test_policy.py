@@ -124,3 +124,22 @@ def test_history_foreign_child_404(parent_client_b, child_of_a):
 
 def test_history_other_childs_device_404(child, device_b):
     assert device_b.get(f"/policy/history?child_id={child}").status_code == 404
+
+
+def test_concurrent_version_clash_maps_to_409(parent_client, child, client, monkeypatch):
+    from app.services import policy_service
+
+    real_sign = policy_service.sign_policy
+
+    def racing_sign(priv, version, canonical):
+        # a concurrent request commits the same version between our max() read and our flush
+        s = client.app.state.SessionLocal()
+        s.add(Policy(child_id=child, version=version, rules_json="{}", signature="x", is_active=True))
+        s.commit()
+        s.close()
+        return real_sign(priv, version, canonical)
+
+    monkeypatch.setattr(policy_service, "sign_policy", racing_sign)
+    r = post_policy(parent_client, child)
+    assert r.status_code == 409
+    assert r.json()["error_code"] == "POLICY_CONFLICT" and set(r.json()) == {"error_code", "message"}

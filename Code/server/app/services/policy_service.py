@@ -2,9 +2,11 @@ import json
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ogk_shared.policy_schema import PolicyRules, canonical_json
+from app.errors import DomainError
 from app.models import Policy
 from app.security.signing import sign_policy
 from app.services import audit_service
@@ -37,7 +39,11 @@ def create_policy(
         is_active=True,
     )
     db.add(policy)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise DomainError(409, "POLICY_CONFLICT", "Policy was updated concurrently; retry") from None
     audit_service.record(
         db,
         actor_type="parent",
