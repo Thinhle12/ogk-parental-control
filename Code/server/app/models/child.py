@@ -1,0 +1,19 @@
+from datetime import datetime
+
+from sqlalchemy import ForeignKey, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base, utcnow_default
+
+
+class Child(Base):
+    __tablename__ = "children"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    parent_id: Mapped[int] = mapped_column(ForeignKey("parents.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(100))
+    birth_year: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow_default)
+
+    parent: Mapped["Parent"] = relationship(back_populates="children")
+    devices: Mapped[list["Device"]] = relationship(back_populates="child")

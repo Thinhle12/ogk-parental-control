@@ -15,7 +15,9 @@ def settings(tmp_path):
 
 @pytest.fixture
 def client(settings):
-    return TestClient(create_app(settings), base_url="https://testserver", raise_server_exceptions=False)
+    test_client = TestClient(create_app(settings), base_url="https://testserver", raise_server_exceptions=False)
+    yield test_client
+    test_client.app.state.engine.dispose()
 
 
 @pytest.fixture
