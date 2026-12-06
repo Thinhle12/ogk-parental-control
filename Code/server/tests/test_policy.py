@@ -143,3 +143,6 @@ def test_concurrent_version_clash_maps_to_409(parent_client, child, client, monk
     r = post_policy(parent_client, child)
     assert r.status_code == 409
     assert r.json()["error_code"] == "POLICY_CONFLICT" and set(r.json()) == {"error_code", "message"}
+    monkeypatch.undo()
+    r = post_policy(parent_client, child)  # session usable after the rollback
+    assert r.status_code == 201 and r.json()["version"] == 2

@@ -24,6 +24,7 @@ def create_command(
         parent_id=parent.id,
         ip=client_ip(request),
     )
+    db.commit()
     return {"id": cmd.id}
 
 

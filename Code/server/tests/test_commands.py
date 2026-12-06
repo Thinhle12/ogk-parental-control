@@ -73,3 +73,16 @@ def test_ack_foreign_command_404(parent_client, enrolled_device, device_other):
     cid = post_cmd(parent_client, enrolled_device[0], "lock_now").json()["id"]
     assert device_other.post(f"/commands/{cid}/ack").status_code == 404
     assert device_other.post("/commands/9999/ack").status_code == 404
+
+
+def test_create_command_is_flush_only(enrolled_device, db):
+    from app.services import command_service
+    from ogk_shared.enums import CommandType
+
+    cmd = command_service.create_command(
+        db, device_id=enrolled_device[0], type=CommandType.erase_cache, payload=None, parent_id=None, ip=None
+    )
+    assert cmd.id is not None
+    db.rollback()
+    assert db.query(Command).count() == 0
+    assert db.query(AuditLog).filter_by(action="command.create").count() == 0

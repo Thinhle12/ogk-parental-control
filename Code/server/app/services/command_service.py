@@ -53,8 +53,7 @@ def create_command(
         new={"device_id": device_id, "type": type.value, "payload": clean},
         ip=ip,
     )
-    db.commit()
-    return command
+    return command  # flush only: the caller commits, so callers can compose it in one transaction
 
 
 def ack_command(db: Session, device_id: int, command_id: int) -> None:
