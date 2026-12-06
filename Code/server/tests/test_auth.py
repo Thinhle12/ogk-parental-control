@@ -213,3 +213,19 @@ def test_limiter_sweeps_stale_ips(monkeypatch):
     for _ in range(LoginRateLimiter.SWEEP_EVERY):
         lim.check("1.1.1.1")
     assert list(lim._hits) == ["1.1.1.1"]
+
+
+def test_register_rate_limit_per_ip(settings):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    app = create_app(settings.model_copy(update={"login_rate_limit": 3}))
+    c = TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
+    try:
+        for i in range(3):
+            assert c.post("/auth/register", json={"email": f"r{i}@x.com", "password": PW}).status_code == 201
+        r = c.post("/auth/register", json={"email": "r9@x.com", "password": PW})
+        assert r.status_code == 429 and r.json()["error_code"] == "RATE_LIMITED"
+    finally:
+        app.state.engine.dispose()

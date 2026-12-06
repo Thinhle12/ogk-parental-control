@@ -56,3 +56,9 @@ def test_canonical_json_is_stable_and_compact():
     s = canonical_json(PolicyRules(**valid_rules()))
     assert " " not in s and s == canonical_json(PolicyRules.model_validate_json(s))
     assert s.index('"app_rules"') < s.index('"daily_quota"')
+
+
+@pytest.mark.parametrize("bad", ["", "   ", ".", " . "])
+def test_empty_domain_rejected(bad):
+    with pytest.raises(ValidationError):
+        DomainRule(domain=bad, action="block", category="game")

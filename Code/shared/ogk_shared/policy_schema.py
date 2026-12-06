@@ -39,7 +39,10 @@ class DomainRule(BaseModel):
     @field_validator("domain")
     @classmethod
     def _normalize_domain(cls, v: str) -> str:
-        return v.strip().lower().rstrip(".")
+        v = v.strip().lower().rstrip(".")
+        if not v:
+            raise ValueError("domain must not be empty")
+        return v
 
 
 class PolicyRules(BaseModel):

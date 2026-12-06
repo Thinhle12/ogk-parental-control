@@ -51,3 +51,18 @@ def test_load_key_generates_and_persists_file(tmp_path):
 
 def test_create_app_loads_key(client):
     assert client.app.state.private_key is not None
+
+
+def test_generating_key_file_logs_warning(tmp_path, caplog):
+    import logging
+
+    from app.config import Settings
+    from app.security.signing import load_private_key
+
+    s = Settings(signing_key_b64=None, signing_key_file=str(tmp_path / "k" / "key.b64"))
+    with caplog.at_level(logging.WARNING, logger="ogk.signing"):
+        load_private_key(s)
+        assert "Generated a NEW policy signing key" in caplog.text
+        caplog.clear()
+        load_private_key(s)  # second load reads the file: no warning
+        assert caplog.text == ""

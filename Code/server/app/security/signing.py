@@ -1,5 +1,6 @@
 import base64
 import binascii
+import logging
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -10,6 +11,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from app.config import Settings
+
+log = logging.getLogger("ogk.signing")
 
 
 def load_private_key(settings: Settings) -> Ed25519PrivateKey:
@@ -28,6 +31,10 @@ def load_private_key(settings: Settings) -> Ed25519PrivateKey:
         serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()
     )
     path.write_text(base64.b64encode(raw).decode("ascii"))
+    log.warning(
+        "Generated a NEW policy signing key at %s. Back it up: agents pin its public key, and losing it "
+        "invalidates every enrolled agent.", path.resolve(),
+    )
     return priv
 
 

@@ -103,3 +103,13 @@ def test_idempotency_key_length_boundary(dev, db):
     assert post(dev, [ev(1, idempotency_key=k)]).json() == {"accepted": 1, "duplicates": 0}
     assert db.scalars(select(Event.idempotency_key)).one() == k
     assert post(dev, [ev(2, idempotency_key="k" * 129)]).status_code == 422
+
+
+@pytest.mark.parametrize("subject", ["https://x.com/a", "a.com/path", "a.com?q=1", "a.com#f", "my app.exe", "x://y"])
+def test_subject_with_url_or_whitespace_rejected(dev, subject):
+    assert post(dev, [ev(1, subject=subject)]).status_code == 422
+
+
+def test_ts_too_far_in_future_rejected(dev, frozen_now):
+    assert post(dev, [ev(1, ts="2026-01-02T12:00:00+00:00")]).status_code == 200  # exactly +1 day
+    assert post(dev, [ev(2, ts="2026-01-02T12:00:01+00:00")]).status_code == 422

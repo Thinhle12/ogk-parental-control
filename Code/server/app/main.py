@@ -53,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     Base.metadata.create_all(app.state.engine)
     app.state.private_key = load_private_key(settings)
     app.state.login_limiter = LoginRateLimiter(settings.login_rate_limit)
+    app.state.register_limiter = LoginRateLimiter(settings.login_rate_limit)
 
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError):
