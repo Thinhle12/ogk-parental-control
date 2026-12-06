@@ -1,0 +1,63 @@
+import json
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+Action = Literal["allow", "block"]
+CategoryName = Literal["education", "entertainment", "social", "game", "restricted", "uncategorized"]
+
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+class DailyQuota(BaseModel):
+    weekday_minutes: int = Field(ge=0, le=1440)
+    weekend_minutes: int = Field(ge=0, le=1440)
+
+
+class AppRule(BaseModel):
+    process_name: str
+    sha256: str | None  # None = match by name only (lower confidence)
+    action: Action
+    category: CategoryName
+
+    @field_validator("sha256")
+    @classmethod
+    def _check_sha256(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not _SHA256_RE.match(v):
+            raise ValueError("sha256 must be 64 hex characters")
+        return v.lower()
+
+
+class DomainRule(BaseModel):
+    domain: str  # also matches subdomains
+    action: Action
+    category: CategoryName
+
+    @field_validator("domain")
+    @classmethod
+    def _normalize_domain(cls, v: str) -> str:
+        return v.strip().lower().rstrip(".")
+
+
+class PolicyRules(BaseModel):
+    daily_quota: DailyQuota
+    weekly_schedule: list[list[bool]]  # 7 x 48, True = usage allowed
+    app_rules: list[AppRule]
+    domain_rules: list[DomainRule]
+    safe_search_enforced: bool = True
+    offline_fallback: Literal["fail_open", "fail_closed"]
+    offline_fallback_after_days: int = Field(ge=1, le=30)
+
+    @field_validator("weekly_schedule")
+    @classmethod
+    def _check_schedule(cls, v: list[list[bool]]) -> list[list[bool]]:
+        if len(v) != 7 or any(len(row) != 48 for row in v):
+            raise ValueError("weekly_schedule must be 7 rows of 48 slots")
+        return v
+
+
+def canonical_json(rules: PolicyRules) -> str:
+    return json.dumps(rules.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
