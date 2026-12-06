@@ -95,3 +95,10 @@ def test_validation_bounds(dev):
     assert post(dev, [ev(1, subject="")]).status_code == 422
     assert post(dev, [ev(1, type="bogus")]).status_code == 422
     assert post(dev, [ev(1, duration_sec=None)]).status_code == 200
+
+
+def test_idempotency_key_length_boundary(dev, db):
+    k = "k" * 128
+    assert post(dev, [ev(1, idempotency_key=k)]).json() == {"accepted": 1, "duplicates": 0}
+    assert db.scalars(select(Event.idempotency_key)).one() == k
+    assert post(dev, [ev(2, idempotency_key="k" * 129)]).status_code == 422

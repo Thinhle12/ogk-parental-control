@@ -18,4 +18,4 @@ class Event(Base):
     subject: Mapped[str] = mapped_column(String(255))
     duration_sec: Mapped[int | None]
     policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id", ondelete="SET NULL"))
-    idempotency_key: Mapped[str] = mapped_column(String(64), unique=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
