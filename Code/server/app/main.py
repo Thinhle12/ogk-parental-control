@@ -14,6 +14,7 @@ from app.routers import children as children_router
 from app.routers import commands as commands_router
 from app.routers import devices as devices_router
 from app.routers import enroll as enroll_router
+from app.routers import events as events_router
 from app.routers import heartbeat as heartbeat_router
 from app.routers import policy as policy_router
 from app.services.auth_service import LoginRateLimiter
@@ -73,5 +74,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(policy_router.router)
     app.include_router(commands_router.router)
     app.include_router(heartbeat_router.router)
+    app.include_router(events_router.router)
 
     return app
