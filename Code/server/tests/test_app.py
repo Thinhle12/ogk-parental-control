@@ -57,14 +57,3 @@ def test_frozen_now(frozen_now):
 
 def test_utcnow_naive():
     assert clock.utcnow().tzinfo is None
-
-
-def test_db_locked_maps_to_503_db_busy(client):
-    from sqlalchemy.exc import OperationalError
-
-    @client.app.get("/_locked")
-    def _locked():
-        raise OperationalError("UPDATE x", {}, Exception("database is locked"))
-
-    r = client.get("/_locked")
-    assert r.status_code == 503 and r.json() == {"error_code": "DB_BUSY", "message": "Database busy, retry"}

@@ -106,7 +106,7 @@ Vai trò: **parent** (cookie phiên + CSRF khi ghi), **device** (Bearer token c�
 ## Phán quyết khi triển khai
 
 - Các service **chỉ flush** (để ghép chung một transaction, router `commit`): `audit_service.record`, `child_service.add_child`, `command_service.create_command`, `event_service.ingest_events`, `request_service.create_request` / `resolve_request`, `retention_service.erase_child_data`. Các service còn lại tự `commit`.
-- SQLite dùng transaction thật (`isolation_level=None` + `BEGIN` tường minh) để savepoint rollback cùng transaction ngoài; ghi đua trên snapshot cũ báo `database is locked` -> 503 `DB_BUSY` (hoặc 409/401 ở các chỗ đã xử lý).
+- Trên SQLite (pysqlite), savepoint sau một SELECT commit từng dòng nên lô sự kiện không phải all-or-nothing; chấp nhận được vì sự kiện idempotent.
 - Tạo chính sách đồng thời trùng version -> 409 `POLICY_CONFLICT`.
 - Heartbeat đánh dấu lệnh là đã giao ngay khi trả về; agent phải thực thi lệnh idempotent theo id lệnh (phản hồi bị mất sẽ không được giao lại).
 - Dependency test client là `httpx2` (TestClient của Starlette 1.x cảnh báo với `httpx`).

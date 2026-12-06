@@ -3,7 +3,6 @@ import secrets
 from datetime import timedelta
 
 from sqlalchemy import select, update
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app import clock
@@ -69,15 +68,11 @@ def rotate_refresh_token(db: Session, refresh: str) -> tuple[str, str]:
     device = db.get(Device, row.device_id)
     if device is None or device.revoked_at is not None:
         raise DomainError(401, "DEVICE_REVOKED", "Device has been revoked")
-    try:
-        claimed = db.execute(
-            update(DeviceToken)
-            .where(DeviceToken.id == row.id, DeviceToken.revoked_at.is_(None))
-            .values(revoked_at=now)
-        )
-    except OperationalError:  # SQLite: another request already changed the row since our read snapshot
-        db.rollback()
-        raise _invalid() from None
+    claimed = db.execute(
+        update(DeviceToken)
+        .where(DeviceToken.id == row.id, DeviceToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
     if claimed.rowcount != 1:
         db.rollback()
         raise _invalid()

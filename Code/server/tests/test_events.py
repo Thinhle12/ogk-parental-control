@@ -84,7 +84,6 @@ def test_policy_id_of_own_child_kept_foreign_dropped(parent_client, child, dev, 
     post_policy(parent_client, other, make_rules())
     foreign = db.scalars(select(Policy.id).where(Policy.child_id == other)).first()
     post(dev, [ev(1, policy_id=pid), ev(2, policy_id=foreign), ev(3, policy_id=99999)])
-    db.rollback()  # end this session's read transaction so it sees the committed events
     rows = {e.idempotency_key: e.policy_id for e in db.scalars(select(Event))}
     assert rows == {"key-00000001": pid, "key-00000002": None, "key-00000003": None}
 
@@ -105,9 +104,13 @@ def test_idempotency_key_length_boundary(dev, db):
     assert post(dev, [ev(2, idempotency_key="k" * 129)]).status_code == 422
 
 
-@pytest.mark.parametrize("subject", ["https://x.com/a", "a.com/path", "a.com?q=1", "a.com#f", "my app.exe", "x://y"])
-def test_subject_with_url_or_whitespace_rejected(dev, subject):
+@pytest.mark.parametrize("subject", ["https://x.com/a", "a.com/path", "a.com?q=1", "a.com#f", "x://y", "a\tb", "a\nb"])
+def test_subject_with_url_or_control_chars_rejected(dev, subject):
     assert post(dev, [ev(1, subject=subject)]).status_code == 422
+
+
+def test_subject_with_spaces_accepted(dev):
+    assert post(dev, [ev(1, subject="My App.exe")]).status_code == 200
 
 
 def test_ts_too_far_in_future_rejected(dev, frozen_now):

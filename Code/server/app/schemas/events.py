@@ -8,7 +8,7 @@ from ogk_shared.enums import EventType
 
 
 MAX_FUTURE_SKEW = timedelta(days=1)
-_FORBIDDEN_SUBJECT = re.compile(r"://|[/?#\s]")
+_FORBIDDEN_SUBJECT = re.compile(r"://|[/?#\x00-\x1f\x7f]")
 
 
 class EventIn(BaseModel):
@@ -35,7 +35,7 @@ class EventIn(BaseModel):
     @classmethod
     def _no_urls_in_subject(cls, v: str) -> str:
         if _FORBIDDEN_SUBJECT.search(v):
-            raise ValueError("subject must not contain URLs, paths or whitespace")
+            raise ValueError("subject must not contain URLs, paths or control characters")
         return v
 
 

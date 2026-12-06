@@ -32,6 +32,8 @@ def ingest_events(db: Session, device: Device, events: list[EventIn]) -> dict:
             idempotency_key=e.idempotency_key,
         )
         try:
+            # NOTE: on SQLite (pysqlite) a SAVEPOINT after a SELECT commits per row on RELEASE, so a batch is not
+            # all-or-nothing; acceptable because events are idempotent (the agent just resends).
             with db.begin_nested():  # savepoint: a concurrent insert of the same key only skips this row
                 db.add(row)
                 db.flush()
