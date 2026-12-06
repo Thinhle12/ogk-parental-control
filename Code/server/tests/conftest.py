@@ -20,6 +20,7 @@ def settings(tmp_path):
     return Settings(
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         signing_key_b64=base64.b64encode(raw).decode("ascii"),
+        login_rate_limit=1000,
     )
 
 
@@ -73,11 +74,13 @@ PARENT_PASSWORD = "correct-horse-battery"
 
 
 @pytest.fixture
-def make_parent_client(client):
+def make_parent_client(client, request):
     """Factory: register + login a parent on the shared app; returns a TestClient with its own cookie jar
     and the X-CSRF-Token header preset. Extra clients never dispose the engine."""
 
     def _make(email: str = "parent@example.com") -> TestClient:
+        if "frozen_now" in request.fixturenames:
+            request.getfixturevalue("frozen_now")
         c = TestClient(client.app, base_url="https://testserver", raise_server_exceptions=False)
         assert c.post("/auth/register", json={"email": email, "password": PARENT_PASSWORD}).status_code == 201
         assert c.post("/auth/login", json={"email": email, "password": PARENT_PASSWORD}).status_code == 200

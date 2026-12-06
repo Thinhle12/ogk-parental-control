@@ -1,3 +1,4 @@
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import timedelta
@@ -23,15 +24,19 @@ class LoginRateLimiter:
         self.limit = limit
         self.window = window_sec
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
 
     def check(self, ip: str) -> None:
         now = time.monotonic()
-        hits = self._hits[ip]
-        while hits and now - hits[0] >= self.window:
-            hits.popleft()
-        if len(hits) >= self.limit:
-            raise DomainError(429, "RATE_LIMITED", "Too many login attempts, try again later")
-        hits.append(now)
+        with self._lock:
+            hits = self._hits[ip]
+            while hits and now - hits[0] >= self.window:
+                hits.popleft()
+            if len(hits) >= self.limit:
+                if not hits:
+                    del self._hits[ip]
+                raise DomainError(429, "RATE_LIMITED", "Too many login attempts, try again later")
+            hits.append(now)
 
 
 def _normalize(email: str) -> str:

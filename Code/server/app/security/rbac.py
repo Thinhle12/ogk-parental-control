@@ -8,7 +8,7 @@ from app.errors import DomainError
 from app.models import Parent
 from app.security import sessions
 
-SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+SAFE_METHODS = {"GET", "HEAD"}
 
 
 def client_ip(request: Request) -> str | None:

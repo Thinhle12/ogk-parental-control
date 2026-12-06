@@ -2,7 +2,7 @@ import hashlib
 import secrets
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app import clock
@@ -62,7 +62,14 @@ def rotate_refresh_token(db: Session, refresh: str) -> tuple[str, str]:
     device = db.get(Device, row.device_id)
     if device is None or device.revoked_at is not None:
         raise DomainError(401, "DEVICE_REVOKED", "Device has been revoked")
-    row.revoked_at = now
+    claimed = db.execute(
+        update(DeviceToken)
+        .where(DeviceToken.id == row.id, DeviceToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise _invalid()
     access, new_refresh, _ = issue_device_tokens(db, row.device_id)
     return access, new_refresh
 

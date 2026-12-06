@@ -59,6 +59,24 @@ def test_refresh_rotates_and_old_rejected(db, device):
         authenticate_access_token(db, a)
 
 
+def test_refresh_claim_is_atomic(db, device, client):
+    from sqlalchemy import select, update
+
+    from app import clock
+    from app.models import DeviceToken
+
+    _, r, _ = issue_device_tokens(db, device.id)
+    row = db.scalar(select(DeviceToken).where(DeviceToken.refresh_token_hash == hash_token(r)))
+    assert row.revoked_at is None  # stale snapshot held by this session
+    other = client.app.state.SessionLocal()
+    other.execute(update(DeviceToken).where(DeviceToken.id == row.id).values(revoked_at=clock.utcnow()))
+    other.commit()
+    other.close()
+    with pytest.raises(DomainError) as e:
+        rotate_refresh_token(db, r)
+    assert (e.value.status, e.value.error_code) == (401, "TOKEN_INVALID")
+
+
 def test_refresh_expires_after_30_days(db, device, frozen_now):
     _, r, _ = issue_device_tokens(db, device.id)
     frozen_now.advance(days=29, hours=23)

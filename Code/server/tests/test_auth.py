@@ -71,12 +71,65 @@ def test_successful_login_resets_failure_count(client):
     assert _login(client).status_code == 200
 
 
-def test_login_rate_limit_per_ip(client):
-    for i in range(20):
-        assert _login(client, f"u{i}@x.com").status_code == 401
-    r = _login(client, "u21@x.com")
-    assert r.status_code == 429
-    assert r.json()["error_code"] == "RATE_LIMITED"
+def test_login_rate_limit_per_ip(settings):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    app = create_app(settings.model_copy(update={"login_rate_limit": 20}))
+    c = TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
+    try:
+        for i in range(20):
+            assert _login(c, f"u{i}@x.com").status_code == 401
+        r = _login(c, "u21@x.com")
+        assert r.status_code == 429
+        assert r.json()["error_code"] == "RATE_LIMITED"
+    finally:
+        app.state.engine.dispose()
+
+
+def test_limiter_drops_empty_ip_entries(monkeypatch):
+    import pytest
+
+    from app.errors import DomainError
+    from app.services.auth_service import LoginRateLimiter
+
+    lim = LoginRateLimiter(limit=0, window_sec=10)
+    lim._hits["9.9.9.9"].append(-1000.0)  # long outside the window
+    with pytest.raises(DomainError):
+        lim.check("9.9.9.9")
+    assert "9.9.9.9" not in lim._hits
+
+
+def test_credentials_length_limits(client):
+    r = client.post("/auth/register", json={"email": "a" * 250 + "@x.com", "password": PW})
+    assert r.status_code == 422
+    r = client.post("/auth/register", json={"email": "a@x.com", "password": "p" * 257})
+    assert r.status_code == 422
+
+
+def test_http_exception_401_is_flat_not_authenticated(client):
+    from starlette.exceptions import HTTPException
+
+    @client.app.get("/_raise401")
+    def _r():
+        raise HTTPException(401, "nope")
+
+    r = client.get("/_raise401")
+    assert r.status_code == 401
+    assert r.json()["error_code"] == "NOT_AUTHENTICATED"
+
+
+def test_http_exception_418_maps_to_generic_code(client):
+    from starlette.exceptions import HTTPException
+
+    @client.app.get("/_raise418")
+    def _r():
+        raise HTTPException(418, "teapot")
+
+    r = client.get("/_raise418")
+    assert r.status_code == 418
+    assert r.json()["error_code"] == "HTTP_418"
 
 
 def test_login_with_malformed_stored_hash_is_401_not_500(client, db):
@@ -102,7 +155,15 @@ def test_write_without_csrf_rejected(parent_client):
 
 def test_write_with_wrong_csrf_rejected(parent_client):
     parent_client.headers["X-CSRF-Token"] = "nope"
-    assert parent_client.post("/children", json={"name": "Kid", "birth_year": 2015}).status_code == 403
+    r = parent_client.post("/children", json={"name": "Kid", "birth_year": 2015})
+    assert r.status_code == 403
+    assert r.json()["error_code"] == "CSRF_FAILED"
+
+
+def test_options_is_not_csrf_exempt():
+    from app.security.rbac import SAFE_METHODS
+
+    assert SAFE_METHODS == {"GET", "HEAD"}
 
 
 def test_unauthenticated_is_401(client):
@@ -119,7 +180,7 @@ def test_logout_revokes_server_side(parent_client, client):
     assert fresh.get("/children").status_code == 401
 
 
-def test_session_expires_after_12h(frozen_now, parent_client):
+def test_session_expires_after_12h(parent_client, frozen_now):
     assert parent_client.get("/children").status_code == 200
     frozen_now.advance(hours=12, seconds=1)
     assert parent_client.get("/children").status_code == 401
