@@ -16,4 +16,6 @@ class Parent(Base):
     locked_until: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=utcnow_default)
 
-    children: Mapped[list["Child"]] = relationship(back_populates="parent")
+    children: Mapped[list["Child"]] = relationship(
+        back_populates="parent", cascade="all, delete-orphan", passive_deletes=True
+    )

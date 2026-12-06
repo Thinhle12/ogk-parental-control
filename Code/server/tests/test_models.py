@@ -75,3 +75,44 @@ def test_all_tables_created(client):
         "parents", "children", "devices", "pairing_codes", "device_tokens",
         "policies", "events", "commands", "child_requests", "audit_logs", "login_sessions",
     }
+
+
+def test_delete_child_cascades_and_keeps_audit(db):
+    from datetime import datetime
+
+    from sqlalchemy import select
+
+    from app.models import AuditLog
+
+    p = _parent(db)
+    c = _child(db, p)
+    d = _device(db, c)
+    db.add(Policy(child_id=c.id, version=1, rules_json="{}", signature="ab"))
+    db.add(Event(device_id=d.id, child_id=c.id, ts=datetime(2026, 1, 1), type="app_launch",
+                 subject="x", idempotency_key="k9"))
+    db.add(AuditLog(actor_type="parent", actor_id=p.id, action="x", child_id=c.id))
+    db.commit()
+    db.delete(c)
+    db.commit()
+    assert db.scalars(select(Device)).all() == []
+    assert db.scalars(select(Event)).all() == []
+    assert db.scalars(select(Policy)).all() == []
+    logs = db.scalars(select(AuditLog)).all()
+    assert len(logs) == 1 and logs[0].child_id is None
+
+
+def test_delete_parent_cascades(db):
+    p = _parent(db)
+    c = _child(db, p)
+    _device(db, c)
+    db.commit()
+    db.delete(p)
+    db.commit()
+    from sqlalchemy import select
+    assert db.scalars(select(Child)).all() == []
+    assert db.scalars(select(Device)).all() == []
+
+
+def test_created_at_uses_clock(db, frozen_now):
+    p = _parent(db)
+    assert p.created_at == frozen_now.value

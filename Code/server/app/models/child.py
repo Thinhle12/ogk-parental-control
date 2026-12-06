@@ -16,4 +16,6 @@ class Child(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow_default)
 
     parent: Mapped["Parent"] = relationship(back_populates="children")
-    devices: Mapped[list["Device"]] = relationship(back_populates="child")
+    devices: Mapped[list["Device"]] = relationship(
+        back_populates="child", cascade="all, delete-orphan", passive_deletes=True
+    )
