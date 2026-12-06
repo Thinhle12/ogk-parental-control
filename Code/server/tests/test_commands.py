@@ -86,3 +86,10 @@ def test_create_command_is_flush_only(enrolled_device, db):
     db.rollback()
     assert db.query(Command).count() == 0
     assert db.query(AuditLog).filter_by(action="command.create").count() == 0
+
+
+def test_command_to_revoked_device_409(parent_client, enrolled_device, db):
+    assert parent_client.post(f"/devices/{enrolled_device[0]}/revoke").status_code == 204
+    r = post_cmd(parent_client, enrolled_device[0], "lock_now")
+    assert r.status_code == 409 and r.json()["error_code"] == "DEVICE_REVOKED"
+    assert db.query(Command).count() == 0

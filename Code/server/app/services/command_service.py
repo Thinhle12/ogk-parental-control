@@ -36,6 +36,8 @@ def create_command(
     device = db.get(Device, device_id)
     if device is None:
         raise not_found("Device")
+    if device.revoked_at is not None:
+        raise DomainError(409, "DEVICE_REVOKED", "Device has been revoked")
     command = Command(
         device_id=device_id, type=type.value, payload_json=json.dumps(clean), created_by_parent_id=parent_id
     )

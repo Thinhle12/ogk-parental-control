@@ -105,6 +105,11 @@ def get_owned_device(db: Session, parent_id: int, device_id: int) -> Device:
     return device
 
 
+def list_devices(db: Session, child_id: int) -> list[Device]:
+    """Ownership of child_id is checked by the caller."""
+    return list(db.scalars(select(Device).where(Device.child_id == child_id).order_by(Device.id)))
+
+
 def revoke_device(db: Session, parent_id: int, device_id: int, ip: str | None) -> None:
     device = get_owned_device(db, parent_id, device_id)
     if device.revoked_at is None:

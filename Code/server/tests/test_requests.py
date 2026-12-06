@@ -89,3 +89,16 @@ def test_resolve_is_audited(parent_client, dev, db):
 def test_resolve_requires_parent(dev):
     rid = make_request(dev)
     assert resolve(dev, rid).status_code in (401, 403)
+
+
+def test_approve_extend_for_revoked_device_resolves_without_command(parent_client, enrolled_device, device_client, db):
+    from app.models import Command
+
+    dev = device_client(enrolled_device[1])
+    rid = dev.post("/requests", json={"type": "extend_time", "message": "pls"}).json()["id"]
+    assert parent_client.post(f"/devices/{enrolled_device[0]}/revoke").status_code == 204
+    r = parent_client.post(
+        f"/requests/{rid}/resolve", json={"decision": "approved", "response_message": "ok", "minutes": 15}
+    )
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert db.query(Command).count() == 0

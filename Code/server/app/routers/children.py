@@ -3,9 +3,9 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Parent
-from app.schemas.children import ChildCreate, ChildOut
+from app.schemas.children import ChildCreate, ChildOut, DeviceOut
 from app.security.rbac import client_ip, require_parent
-from app.services import child_service, retention_service
+from app.services import child_service, enrollment_service, retention_service
 
 router = APIRouter(prefix="/children", tags=["children"])
 
@@ -20,6 +20,12 @@ def create_child(
 @router.get("", response_model=list[ChildOut])
 def list_children(parent: Parent = Depends(require_parent), db: Session = Depends(get_db)):
     return child_service.list_children(db, parent.id)
+
+
+@router.get("/{child_id}/devices", response_model=list[DeviceOut])
+def list_devices(child_id: int, parent: Parent = Depends(require_parent), db: Session = Depends(get_db)):
+    child_service.get_owned_child(db, parent.id, child_id)
+    return enrollment_service.list_devices(db, child_id)
 
 
 @router.post("/{child_id}/erase-data")

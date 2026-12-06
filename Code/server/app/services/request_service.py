@@ -74,7 +74,9 @@ def resolve_request(
         new={"status": decision, "type": req.type, "response_message": response_message},
         ip=ip,
     )
-    if decision == "approved" and req.type == RequestType.extend_time.value:
+    device = db.get(Device, req.device_id)
+    # a revoked device can no longer fetch commands: still resolve the request, just skip the command
+    if decision == "approved" and req.type == RequestType.extend_time.value and device and device.revoked_at is None:
         command_service.create_command(
             db,
             device_id=req.device_id,

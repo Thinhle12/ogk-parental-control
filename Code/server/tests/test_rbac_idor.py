@@ -22,6 +22,7 @@ PARENT_CASES = [
     ("GET", "/reports/summary?child_id={child}&range=week", lambda w: None),
     ("GET", "/audit?child_id={child}", lambda w: None),
     ("POST", "/children/{child}/erase-data", lambda w: None),
+    ("GET", "/children/{child}/devices", lambda w: None),
 ]
 
 # Read endpoints a device of another child must not reach with A's child_id.

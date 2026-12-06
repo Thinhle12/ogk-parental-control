@@ -40,3 +40,15 @@ def test_birth_year_validation(parent_client):
     for year in (1999, 2999):
         assert parent_client.post("/children", json={"name": "K", "birth_year": year}).status_code == 422
     assert parent_client.post("/children", json={"name": "", "birth_year": 2015}).status_code == 422
+
+
+def test_list_child_devices(parent_client, enrolled_device, child):
+    device_id = enrolled_device[0]
+    r = parent_client.get(f"/children/{child}/devices")
+    assert r.status_code == 200
+    body = r.json()
+    assert [d["id"] for d in body] == [device_id]
+    assert set(body[0]) == {"id", "name", "enrolled_at", "last_seen_at", "revoked_at"}
+    assert body[0]["name"] == "PC" and body[0]["enrolled_at"].endswith("Z") and body[0]["revoked_at"] is None
+    parent_client.post(f"/devices/{device_id}/revoke")
+    assert parent_client.get(f"/children/{child}/devices").json()[0]["revoked_at"].endswith("Z")
