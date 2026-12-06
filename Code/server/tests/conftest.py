@@ -45,3 +45,15 @@ def frozen_now(monkeypatch):
     frozen = FrozenNow(datetime(2026, 1, 1, 12, 0, 0))
     monkeypatch.setattr(clock, "utcnow", lambda: frozen.value)
     return frozen
+
+
+@pytest.fixture
+def device(db):
+    from app.models import Child, Device, Parent
+
+    parent = Parent(email="p@example.com", password_hash="x")
+    child = Child(name="Kid", birth_year=2015, parent=parent)
+    dev = Device(name="PC", fingerprint_hash="f" * 64, child=child)
+    db.add_all([parent, child, dev])
+    db.commit()
+    return dev
