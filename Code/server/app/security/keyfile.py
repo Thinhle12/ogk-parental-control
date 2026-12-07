@@ -25,10 +25,15 @@ def _unreadable(label: str, path: Path, why: str) -> KeyUnreadable:
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="ascii")
-    if sys.platform != "win32":
-        os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    tmp.unlink(missing_ok=True)  # stale leftover from a crashed run
+    try:
+        # Created with 0600 from the start: the key is never readable by others, even briefly.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _store(path: Path, raw: bytes) -> None:
@@ -68,6 +73,11 @@ def load_or_create_key(env_b64: str | None, path: Path, size: int, *, label: str
             raise _unreadable(label, path, "cannot decrypt or decode") from exc
         if len(raw) != size:
             raise _unreadable(label, path, f"wrong key length, expected {size} bytes")
+        if not protected and sys.platform != "win32":
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                log.warning("Could not restrict permissions of %s file %s to 0600", label, path)
         if not protected and sys.platform == "win32":
             try:
                 _store(path, raw)
