@@ -250,3 +250,86 @@ def test_cannot_enforce_not_enforcing():
     d = Enforcer(set()).step(inp(L(21), rules(schedule=blocked_from(20)), can_enforce=False,
                                  remote=True))
     assert d.mode == Mode.NOT_ENFORCING and not d.newly_locked
+
+
+def _lock_by_quota(enf, r):
+    d = enf.step(inp(L(10), r, used=600, just_started=True))
+    assert d.mode == Mode.LOCKED and d.newly_locked
+    return d
+
+
+def test_lock_survives_cannot_enforce_gap():
+    enf = Enforcer(set())
+    r = rules(weekday=10)
+    _lock_by_quota(enf, r)
+    d = enf.step(inp(L(10, 0, 1), r, used=600, can_enforce=False))
+    assert d.mode == Mode.NOT_ENFORCING
+    d = enf.step(inp(L(10, 0, 30), r, used=600, can_enforce=False))
+    d = enf.step(inp(L(10, 1), r, used=600))
+    assert d.mode == Mode.LOCKED and d.reason == LockReason.QUOTA
+    assert d.newly_locked is False
+
+
+def test_lock_survives_offline_fail_open_gap():
+    enf = Enforcer(set())
+    r = rules(weekday=10, fallback="fail_open", after_days=1)
+    _lock_by_quota(enf, r)
+    old = L(10).astimezone(timezone.utc) - timedelta(days=2)
+    assert enf.step(inp(L(10, 0, 1), r, used=600, last_sync=old)).mode == Mode.NOT_ENFORCING
+    d = enf.step(inp(L(10, 0, 2), r, used=600, last_sync=L(10, 0, 2)))
+    assert d.mode == Mode.LOCKED and not d.newly_locked
+
+
+def test_forced_grace_deadline_survives_gap():
+    enf = Enforcer(set())
+    r = rules(weekday=10)
+    enf.step(inp(L(10), r, used=0))
+    assert enf.step(inp(L(10, 0, 1), r, used=700)).mode == Mode.GRACE  # ends 10:01:01
+    enf.step(inp(L(10, 0, 30), r, used=700, can_enforce=False))
+    d = enf.step(inp(L(10, 0, 40), r, used=700))
+    assert d.mode == Mode.GRACE and d.seconds_to_lock == 21
+    d = enf.step(inp(L(10, 1, 1), r, used=700))
+    assert d.mode == Mode.LOCKED and d.newly_locked
+
+
+def test_gap_memory_cleared_on_new_day():
+    enf = Enforcer(set())
+    r = rules(weekday=0)
+    _lock_by_quota(enf, r)
+    enf.step(inp(L(23, 59), r, used=600, can_enforce=False))
+    d = enf.step(inp(L(0, 0, 10, d=date(2026, 12, 8)), r, used=0))
+    assert d.mode == Mode.GRACE  # fresh evaluation: forced grace on the new day
+
+
+def test_lock_continuous_across_midnight_stays_locked():
+    enf = Enforcer(set())
+    g = blocked_from(23, day=0)
+    for s in range(0, 4):
+        g[1][s] = False  # Tuesday 00:00-02:00 blocked too
+    r = rules(schedule=g)
+    assert enf.step(inp(L(23, 30), r, just_started=True)).mode == Mode.LOCKED
+    d = enf.step(inp(L(0, 0, 0, d=date(2026, 12, 8)), r))
+    assert d.mode == Mode.LOCKED and not d.newly_locked
+
+
+def test_locked_quota_then_bonus_releases():
+    enf = Enforcer(set())
+    r = rules(weekday=10)
+    _lock_by_quota(enf, r)
+    d = enf.step(inp(L(10, 0, 1), r, used=600, bonus=1800))
+    assert d.mode == Mode.ALLOWED and d.reason is None
+    enf2 = Enforcer(set())
+    _lock_by_quota(enf2, r)
+    d = enf2.step(inp(L(10, 0, 1), r, used=600, bonus=300))
+    assert d.mode == Mode.WARNING and d.reason == LockReason.QUOTA and d.seconds_to_lock == 300
+
+
+def test_rules_none_then_back_while_violated_is_fresh_evaluation():
+    enf = Enforcer(set())
+    r = rules(weekday=10)
+    _lock_by_quota(enf, r)
+    assert enf.step(inp(L(10, 0, 1), None, used=600)).mode == Mode.NOT_ENFORCING
+    d = enf.step(inp(L(10, 0, 2), r, used=600))
+    assert d.mode == Mode.GRACE and d.seconds_to_lock == 60  # new policy -> forced grace
+    d = enf.step(inp(L(10, 1, 2), r, used=600))
+    assert d.mode == Mode.LOCKED and d.newly_locked

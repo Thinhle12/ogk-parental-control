@@ -60,28 +60,48 @@ def _next_midnight(local: datetime) -> datetime:
 class Enforcer:
     def __init__(self, warnings_sent: set[tuple[date, int]]):
         self.warnings_sent = warnings_sent
+        # Last *enforcing* mode. NOT_ENFORCING steps caused by can_enforce=False
+        # (helper killed/restarting) or offline fail_open do not overwrite it, so
+        # an existing lock survives the gap. rules=None resets it (new policy).
         self._prev = Mode.NOT_ENFORCING
+        self._prev_date: date | None = None
+        self._in_gap = False
         self._grace_end: datetime | None = None
 
+    def _reset_memory(self) -> None:
+        self._prev = Mode.NOT_ENFORCING
+        self._prev_date = None
+        self._grace_end = None
+
     def step(self, inp: Inputs) -> Decision:
+        today = inp.now_local.astimezone(LOCAL_TZ).date()
+        if inp.rules is None:
+            self._reset_memory()
+        elif self._in_gap and self._prev_date is not None and self._prev_date != today:
+            # Memory kept across a not-enforcing gap is valid for its own local day only.
+            self._reset_memory()
         d = self._decide(inp)
+        if d.mode == Mode.NOT_ENFORCING:
+            self._in_gap = True
+            return d
         d.newly_locked = d.mode == Mode.LOCKED and self._prev != Mode.LOCKED
         self._prev = d.mode
+        self._prev_date = today
+        self._in_gap = False
         return d
 
     def _decide(self, inp: Inputs) -> Decision:
         now = inp.now_local.astimezone(LOCAL_TZ)
         r = inp.rules
         if not inp.can_enforce or r is None:
-            self._grace_end = None
             return Decision(Mode.NOT_ENFORCING, None, None, None, None, False)
 
         if inp.last_sync_at is not None and now - inp.last_sync_at > timedelta(
             days=r.offline_fallback_after_days
         ):
-            self._grace_end = None
             if r.offline_fallback == "fail_open":
                 return Decision(Mode.NOT_ENFORCING, None, None, None, None, False)
+            self._grace_end = None
             return Decision(Mode.LOCKED, LockReason.OFFLINE, None, None, None, False)
 
         if inp.remote_lock:
