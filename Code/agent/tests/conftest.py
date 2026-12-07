@@ -20,3 +20,6 @@ class FakeClock(Clock):
 
     def set_wall(self, dt: datetime) -> None:
         self._wall = dt
+
+
+pytest_plugins = ["server_fixtures"]
