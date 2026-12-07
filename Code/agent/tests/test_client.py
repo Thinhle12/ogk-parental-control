@@ -125,3 +125,38 @@ def test_5xx_is_network_error(store, enrolled):
 def test_make_http():
     c = make_http("https://example.test", None)
     assert str(c.base_url).startswith("https://example.test") and c.timeout.read == 10
+
+
+def test_revoked_device_refresh_raises_device_revoked(server, parent, enrolled, store, monkeypatch):
+    parent.revoke(enrolled.device_id)
+    real = clock.utcnow
+    monkeypatch.setattr(clock, "utcnow", lambda: real() + timedelta(minutes=16))
+    with pytest.raises(DeviceRevoked):
+        ApiClient(server, store).heartbeat(None, 0, "ok")
+
+
+def test_malformed_2xx_body_is_network_error(store, enrolled):
+    api = ApiClient(_mock_client(None, lambda r: httpx.Response(200, json={"x": 1})), store)
+    with pytest.raises(NetworkError):
+        api.heartbeat(None, 0, "ok")
+    api = ApiClient(_mock_client(None, lambda r: httpx.Response(200, content=b"not json")), store)
+    with pytest.raises(NetworkError):
+        api.post_events([_event()])
+
+
+def test_request_error_is_network_error(store, enrolled):
+    def handler(req):
+        raise httpx.UnsupportedProtocol("bad")
+
+    with pytest.raises(NetworkError):
+        ApiClient(_mock_client(None, handler), store).heartbeat(None, 0, "ok")
+
+
+def test_naive_date_header_treated_as_utc(store, enrolled, monkeypatch):
+    import ogk_agent.net.client as c
+
+    monkeypatch.setattr(c, "parsedate_to_datetime", lambda s: datetime(2026, 12, 7, 10, 0))
+    api = ApiClient(_mock_client(None, lambda r: httpx.Response(
+        200, json={"policy_changed": False, "pending_commands": []}, headers={"Date": "x"})), store)
+    api.heartbeat(None, 0, "ok")
+    assert api.last_server_time == datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
