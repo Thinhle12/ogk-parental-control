@@ -400,6 +400,23 @@ def _teardown(steps: list[tuple[str, Callable[[], None]]]) -> None:
             log.exception("teardown step %s failed", name)
 
 
+def _disable_ghosting(user32=None) -> None:
+    """Stop Windows from replacing a hung lock window with a movable "ghost" copy.
+
+    Must run before the first window is created. Windows only; never raises.
+    """
+    try:
+        if user32 is None:
+            if sys.platform != "win32":
+                return
+            import ctypes
+
+            user32 = ctypes.windll.user32
+        user32.DisableProcessWindowsGhosting()
+    except Exception:  # noqa: BLE001
+        log.exception("DisableProcessWindowsGhosting failed")
+
+
 def run(argv: list[str] | None = None, *, exit_watchdog_sec: float | None = None) -> int:
     """Run the helper until ``shutdown``; returns the exit code.
 
@@ -416,6 +433,7 @@ def run(argv: list[str] | None = None, *, exit_watchdog_sec: float | None = None
     from ogk_agent.helper.overlay import Overlay
     from ogk_agent.helper.tray import Tray
 
+    _disable_ghosting()  # before the first Tk window
     root = tk.Tk()
     root.withdraw()
     overlay = Overlay(root)
@@ -452,6 +470,9 @@ def run(argv: list[str] | None = None, *, exit_watchdog_sec: float | None = None
                 log.exception("helper event handling failed")
             root.after(POLL_EVERY_MS, pump)
 
+        # Reports are the service's liveness signal: they come only from this Tk
+        # timer (the pipe threads never write on their own), so if the Tk loop
+        # hangs, reports stop and the service treats the helper as stale.
         def report() -> None:
             try:
                 ctl.send_report(idle_seconds(), foreground_exe())

@@ -527,3 +527,68 @@ def test_logs_to_rotating_file_without_console(tmp_path, monkeypatch):
                 root.removeHandler(h)
                 h.close()
         root.setLevel(old_level)
+
+
+# --- hung lock window: no ghosting, and liveness only from the Tk thread ------------
+
+def test_disable_ghosting_calls_user32():
+    from ogk_agent.helper.main import _disable_ghosting
+
+    calls = []
+
+    class User32:
+        def DisableProcessWindowsGhosting(self):
+            calls.append("ghosting-off")
+
+    _disable_ghosting(User32())
+    assert calls == ["ghosting-off"]
+
+
+def test_disable_ghosting_never_raises():
+    from ogk_agent.helper.main import _disable_ghosting
+
+    class Broken:
+        def DisableProcessWindowsGhosting(self):
+            raise OSError("no user32")
+
+    _disable_ghosting(Broken())
+
+
+def test_ghosting_disabled_before_first_tk_window(monkeypatch):
+    import tkinter
+
+    from ogk_agent.helper import main as helper_main
+
+    order = []
+    monkeypatch.setattr(helper_main, "_setup_logging", lambda: None)
+    monkeypatch.setattr(helper_main, "_disable_ghosting",
+                        lambda user32=None: order.append("ghosting-off"))
+
+    def no_tk(*_a, **_k):
+        order.append("tk")
+        raise RuntimeError("stop before any window")
+
+    monkeypatch.setattr(tkinter, "Tk", no_tk)
+    with pytest.raises(RuntimeError):
+        helper_main.run(["--dev-demo"])
+    assert order == ["ghosting-off", "tk"]
+
+
+def test_link_sends_nothing_by_itself():
+    """Reports are the liveness signal: they must come only from the Tk timer, so the
+    pipe threads never write anything on their own (a hung Tk loop goes silent)."""
+    import queue
+    import time
+
+    from ogk_agent.helper.main import _PipeLink
+
+    client = FakeClient()
+    link = _PipeLink(queue.Queue(), verify_server=False, client_factory=lambda: client,
+                     reconnect_sec=0.05)
+    link.start()
+    try:
+        assert wait_until(lambda: link.connected)
+        time.sleep(0.3)
+        assert client.sent == []
+    finally:
+        link.stop()
