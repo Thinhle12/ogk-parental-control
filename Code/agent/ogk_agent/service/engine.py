@@ -56,6 +56,9 @@ class HelperLink(Protocol):
     @property
     def lock_ack_at(self) -> float | None: ...
 
+    @property
+    def hello_session_id(self) -> int | None: ...
+
 
 class AgentEngine:
     def __init__(
@@ -265,9 +268,12 @@ class AgentEngine:
         )
         if episode_start:
             self._disconnected = False
-            if just_started or not alive:
+            helper_here = alive and self._link.hello_session_id == sid
+            if not alive or (just_started and not helper_here):
                 # The session's helper may not exist yet (login / cold start):
                 # the 5 s timer starts at its first hello, so the overlay can show why.
+                # A live helper whose hello came from this very session (child
+                # reconnected to a disconnected session) needs no new hello.
                 self._awaiting_hello = True
                 self._lock_started = None
             else:

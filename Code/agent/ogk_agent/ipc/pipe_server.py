@@ -136,6 +136,7 @@ class PipeServer:
         self._last_create_error_log: float | None = None
         self._report: tuple[int, str | None, float] | None = None
         self._hello_at: float | None = None
+        self._hello_sid: int | None = None
         self._lock_ack_at: float | None = None
 
     # ---- recorded state -------------------------------------------------
@@ -148,6 +149,12 @@ class PipeServer:
     def hello_received_at(self) -> float | None:
         with self._state_lock:
             return self._hello_at
+
+    @property
+    def hello_session_id(self) -> int | None:
+        """Session id the helper reported in its last hello."""
+        with self._state_lock:
+            return self._hello_sid
 
     @property
     def lock_ack_at(self) -> float | None:
@@ -402,8 +409,10 @@ class PipeServer:
                 with self._state_lock:
                     self._report = (idle, fg, now)
             elif kind == "hello":
+                sid = msg.get("session_id")
                 with self._state_lock:
                     self._hello_at = now
+                    self._hello_sid = sid if isinstance(sid, int) and not isinstance(sid, bool) else None
             elif kind == "ack" and msg.get("what") == "lock_shown":
                 with self._state_lock:
                     self._lock_ack_at = now

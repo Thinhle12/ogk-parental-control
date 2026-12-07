@@ -62,6 +62,7 @@ class FakeLink:
         self.clock = clock
         self.sent: list[dict] = []
         self.hello_received_at = None
+        self.hello_session_id = None
         self.lock_ack_at = None
         self._report = None
         self.live = False  # when True, refreshes its report every tick
@@ -75,8 +76,9 @@ class FakeLink:
     def latest_report(self):
         return self._report
 
-    def connect(self, idle=0, fg="chrome.exe"):
+    def connect(self, idle=0, fg="chrome.exe", sid=SID):
         self.hello_received_at = self.clock.monotonic()
+        self.hello_session_id = sid
         self.idle, self.fg, self.live = idle, fg, True
         self.refresh()
 
@@ -241,13 +243,25 @@ def test_relock_after_relogin_disconnects_again(tmp_path):
     env.sessions.info = None  # disconnected session leaves the console
     env.run(3)
     env.sessions.info = SessionInfo(SID, False)
-    env.link.connect()  # the new session's helper says hello
+    # Same disconnected session comes back: its helper is still connected, no new hello.
     d = env.run(1)
     assert d.mode == Mode.LOCKED and not d.newly_locked
+    env.run(5)
+    assert env.sessions.disconnects == [SID, SID]
+
+
+def test_relogin_new_session_waits_for_its_helper_hello(tmp_path):
+    env = Env(tmp_path, quota=0)
+    env.run(6)
+    assert env.sessions.disconnects == [SID]
+    env.sessions.info = SessionInfo(SID + 1, False)  # different session, old helper still alive
+    env.run(8)
+    assert env.sessions.disconnects == [SID]  # timer waits for a hello from the new session
+    env.link.connect(sid=SID + 1)
     env.run(4)
     assert env.sessions.disconnects == [SID]
-    env.run(1)
-    assert env.sessions.disconnects == [SID, SID]
+    env.run(2)
+    assert env.sessions.disconnects == [SID, SID + 1]
 
 
 def test_no_disconnect_when_acked(tmp_path):
@@ -282,7 +296,7 @@ def _relogin_while_locked(env):
     env.sessions.info = None
     env.link.live = False  # the old helper went with the session
     env.run(3)
-    env.sessions.info = SessionInfo(SID, False)
+    env.sessions.info = SessionInfo(SID + 1, False)  # logoff/logon gives a new session
     d = env.run(1)
     assert d.mode == Mode.LOCKED
 
@@ -293,7 +307,7 @@ def test_relogin_while_locked_slow_helper_not_disconnected(tmp_path):
     _relogin_while_locked(env)
     env.run(5)  # login + 6 s, no helper yet
     assert env.sessions.disconnects == []
-    env.link.connect()
+    env.link.connect(sid=SID + 1)
     env.run(1)
     env.link.lock_ack_at = env.clock.monotonic()  # ack at login + 7 s
     env.run(10)
@@ -304,11 +318,11 @@ def test_relogin_hello_without_ack_disconnects_5s_after_hello(tmp_path):
     env = Env(tmp_path, quota=0)
     _relogin_while_locked(env)
     env.run(5)
-    env.link.connect()
+    env.link.connect(sid=SID + 1)
     env.run(4)
     assert env.sessions.disconnects == []
     env.run(1)
-    assert env.sessions.disconnects == [SID]
+    assert env.sessions.disconnects == [SID + 1]
 
 
 def test_new_hello_while_locked_restarts_ack_timer(tmp_path):
