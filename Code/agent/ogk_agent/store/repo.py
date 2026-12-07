@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from ogk_shared import dpapi
 from ogk_shared.enums import EventType
 
 from ogk_agent.core.clock import ClockAnchor
@@ -17,6 +18,23 @@ from ogk_agent.store.db import connect
 
 MAX_QUEUE_EVENTS = 50_000
 MAX_QUEUE_AGE_DAYS = 30
+
+
+def _seal(token: str) -> str:
+    """Machine-scope DPAPI: enroll runs as admin, the service as SYSTEM."""
+    return dpapi.to_text(dpapi.protect(token.encode("utf-8"), machine=True))
+
+
+def _unseal(stored: str) -> str:
+    if not stored.startswith(dpapi.PREFIX):
+        return stored  # legacy plaintext row, re-encrypted when the Store is opened
+    try:
+        return dpapi.unprotect(dpapi.from_text(stored)).decode("utf-8")
+    except dpapi.DpapiError as exc:
+        raise dpapi.DpapiError(
+            "stored device token cannot be decrypted (database copied from another "
+            "machine or corrupt); re-enroll this device"
+        ) from exc
 
 
 def _iso(dt: datetime) -> str:
@@ -83,6 +101,16 @@ class Store:
         self._path = Path(path)
         self._local = threading.local()
         self._conn()  # create schema eagerly
+        self._reencrypt_legacy_tokens()
+
+    def _reencrypt_legacy_tokens(self) -> None:
+        # One IMMEDIATE transaction: all-or-nothing, and a concurrent opener waits on busy_timeout.
+        with self._tx() as c:
+            r = c.execute("SELECT access_token, refresh_token FROM device WHERE id=1").fetchone()
+            if r is None or all(t.startswith(dpapi.PREFIX) for t in r):
+                return
+            a, rt = (t if t.startswith(dpapi.PREFIX) else _seal(t) for t in r)
+            c.execute("UPDATE device SET access_token=?, refresh_token=? WHERE id=1", (a, rt))
 
     def _conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -112,7 +140,7 @@ class Store:
         ).fetchone()
         if r is None:
             return None
-        return Device(r[0], r[1], r[2], r[3], r[4], r[5], _dt(r[6]), r[7], _dt(r[8]), r[9], r[10])
+        return Device(r[0], r[1], r[2], r[3], _unseal(r[4]), _unseal(r[5]), _dt(r[6]), r[7], _dt(r[8]), r[9], r[10])
 
     def save_device(self, d: Device) -> None:
         with self._tx() as c:
@@ -120,8 +148,8 @@ class Store:
                 "INSERT OR REPLACE INTO device (id, server_url, ca_path, device_id, child_id,"
                 " access_token, refresh_token, access_expires_at, server_pubkey_b64,"
                 " enrolled_at, state, windows_user) VALUES (1,?,?,?,?,?,?,?,?,?,?,?)",
-                (d.server_url, d.ca_path, d.device_id, d.child_id, d.access_token,
-                 d.refresh_token, _iso(d.access_expires_at), d.server_pubkey_b64,
+                (d.server_url, d.ca_path, d.device_id, d.child_id, _seal(d.access_token),
+                 _seal(d.refresh_token), _iso(d.access_expires_at), d.server_pubkey_b64,
                  _iso(d.enrolled_at), d.state, d.windows_user),
             )
 
@@ -129,7 +157,7 @@ class Store:
         with self._tx() as c:
             c.execute(
                 "UPDATE device SET access_token=?, refresh_token=?, access_expires_at=? WHERE id=1",
-                (access, refresh, _iso(access_expires_at)),
+                (_seal(access), _seal(refresh), _iso(access_expires_at)),
             )
 
     def set_device_state(self, state: str) -> None:

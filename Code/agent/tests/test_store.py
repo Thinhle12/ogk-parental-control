@@ -159,3 +159,105 @@ def test_device_anchor_state_warnings_bonus(tmp_path):
     assert s.get_state("k") == "v"
 
     s.delete_events([e.seq for e in s.peek_events()])
+
+
+# --- token protection (DPAPI, machine scope) ---
+def _raw_tokens(path):
+    import sqlite3
+    c = sqlite3.connect(str(path))
+    try:
+        return c.execute("SELECT access_token, refresh_token FROM device WHERE id=1").fetchone()
+    finally:
+        c.close()
+
+
+def _tok_device(access="ACCESS-SECRET-123", refresh="REFRESH-SECRET-456"):
+    d = _device()
+    d.access_token, d.refresh_token = access, refresh
+    return d
+
+
+def test_tokens_not_plaintext_in_db_file(tmp_path):
+    s = _store(tmp_path)
+    s.save_device(_tok_device())
+    s.update_tokens("NEWACCESS-789", "NEWREFRESH-012", datetime(2026, 12, 8, tzinfo=UTC))
+    blob = b""
+    for p in tmp_path.glob("agent.db*"):
+        blob += p.read_bytes()
+    for secret in (b"ACCESS-SECRET-123", b"REFRESH-SECRET-456", b"NEWACCESS-789", b"NEWREFRESH-012"):
+        assert secret not in blob
+    assert all(v.startswith("dpapi:v1:") for v in _raw_tokens(tmp_path / "agent.db"))
+
+
+def test_get_device_returns_decrypted_tokens(tmp_path):
+    s = _store(tmp_path)
+    s.save_device(_tok_device())
+    d = s.get_device()
+    assert (d.access_token, d.refresh_token) == ("ACCESS-SECRET-123", "REFRESH-SECRET-456")
+
+
+def test_update_tokens_encrypts(tmp_path):
+    s = _store(tmp_path)
+    s.save_device(_tok_device())
+    s.update_tokens("A2", "R2", datetime(2026, 12, 8, tzinfo=UTC))
+    raw = _raw_tokens(tmp_path / "agent.db")
+    assert all(v.startswith("dpapi:v1:") and v not in ("A2", "R2") for v in raw)
+    d = s.get_device()
+    assert (d.access_token, d.refresh_token) == ("A2", "R2")
+
+
+def _write_plain(path, access, refresh):
+    s = Store(path)
+    s.save_device(_tok_device())
+    c = s._conn()
+    c.execute("UPDATE device SET access_token=?, refresh_token=? WHERE id=1", (access, refresh))
+    return s
+
+
+def test_legacy_plain_tokens_read_and_reencrypted_on_open(tmp_path):
+    p = tmp_path / "agent.db"
+    _write_plain(p, "plainA", "plainR")
+    assert _raw_tokens(p) == ("plainA", "plainR")
+    s = Store(p)
+    assert all(v.startswith("dpapi:v1:") for v in _raw_tokens(p))
+    d = s.get_device()
+    assert (d.access_token, d.refresh_token) == ("plainA", "plainR")
+
+
+def test_reencrypt_is_atomic_and_idempotent(tmp_path, monkeypatch):
+    from ogk_shared import dpapi
+    p = tmp_path / "agent.db"
+    _write_plain(p, "plainA", "plainR")
+    real = dpapi.protect
+    calls = []
+
+    def flaky(data, machine=False):
+        calls.append(data)
+        if len(calls) == 2:
+            raise dpapi.DpapiError("boom")
+        return real(data, machine)
+
+    monkeypatch.setattr(dpapi, "protect", flaky)
+    with pytest.raises(dpapi.DpapiError):
+        Store(p)
+    assert _raw_tokens(p) == ("plainA", "plainR")  # rolled back, no half-encrypted row
+    monkeypatch.setattr(dpapi, "protect", real)
+    Store(p)
+    first = _raw_tokens(p)
+    assert all(v.startswith("dpapi:v1:") for v in first)
+    Store(p)
+    assert _raw_tokens(p) == first  # idempotent: no re-wrap
+
+
+def test_undecryptable_token_raises_clear_error(tmp_path):
+    import sqlite3
+    from ogk_shared import dpapi
+    p = tmp_path / "agent.db"
+    s = Store(p)
+    s.save_device(_tok_device())
+    c = sqlite3.connect(str(p))
+    c.execute("UPDATE device SET access_token=?", (dpapi.to_text(b"not-a-valid-blob"),))
+    c.commit()
+    c.close()
+    with pytest.raises(dpapi.DpapiError):
+        Store(p).get_device()
