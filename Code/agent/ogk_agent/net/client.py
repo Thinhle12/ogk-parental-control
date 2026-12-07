@@ -9,7 +9,7 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
-from ogk_agent.net.pinning import pinned_context
+from ogk_agent.net.pinning import pinned_context, require_pin
 from ogk_agent.store.repo import Store
 
 log = logging.getLogger(__name__)
@@ -73,9 +73,16 @@ class HeartbeatResult:
 
 
 def make_http(server_url: str, ca_path: str | None) -> httpx.Client:
-    """``ca_path`` is the pinned server certificate (or, with ``--dev``, a plain CA file)."""
-    verify: ssl.SSLContext | bool = pinned_context(ca_path) if ca_path else True
-    return httpx.Client(base_url=server_url, verify=verify, timeout=10)
+    """``ca_path`` is the pinned server certificate (or, with ``--dev``, a plain CA file).
+
+    Raises ``PinMissing`` for https:// without one: never falls back to system trust.
+    """
+    pem = require_pin(server_url, ca_path)
+    if pem is None:  # http:// (dev): no TLS at all
+        return httpx.Client(base_url=server_url, timeout=10)
+    # trust_env=False: SSL_CERT_FILE / SSL_CERT_DIR / proxy variables cannot widen trust.
+    return httpx.Client(base_url=server_url, verify=pinned_context(pem), timeout=10,
+                        trust_env=False)
 
 
 def _is_cert_failure(e: BaseException) -> bool:

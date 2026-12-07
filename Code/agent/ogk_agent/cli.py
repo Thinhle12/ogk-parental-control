@@ -213,14 +213,33 @@ def _write_atomic(path: Path, data: bytes) -> None:
         raise
 
 
+def _parse_server(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of an http(s) URL with a valid port and IDNA host, else None."""
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        host = parts.hostname
+        if scheme not in ("http", "https") or not host:
+            return None
+        port = parts.port or (443 if scheme == "https" else 80)  # ValueError if out of range
+        host.encode("idna")  # UnicodeError for an empty or over-long label
+    except (ValueError, UnicodeError):
+        return None
+    return scheme, host, port
+
+
 def _enroll_transport(args) -> tuple[str | None, str | None] | int:
     """Validate scheme/pinning flags -> (normalized fingerprint or None, plain CA or None).
 
     Returns an exit code (2) on a usage error. Nothing is sent anywhere here.
     """
-    scheme = urlsplit(args.server).scheme.lower()
-    if scheme not in ("http", "https") or not urlsplit(args.server).hostname:
-        _err("--server must be an http(s):// URL")
+    parsed = _parse_server(args.server)
+    if parsed is None:
+        _err("--server must be an http(s):// URL with a valid host and port")
+        return 2
+    scheme = parsed[0]
+    if args.ca and args.cert_sha256 is not None:
+        _err("use either --cert-sha256 (pinning) or --dev --ca (lab CA), not both")
         return 2
     if args.ca and not args.dev:
         _err("--ca is only for --dev; pin the server with --cert-sha256")
@@ -262,10 +281,10 @@ def _cmd_enroll(args, http_factory) -> int:
     if pin is not None:
         # TOFU by fingerprint: read the certificate unverified, but send nothing (no pairing
         # code) until its SHA-256 matches what the operator copied from the server.
-        parts = urlsplit(args.server)
+        _, host, port = _parse_server(args.server)
         try:
-            der = fetch_server_cert(parts.hostname, parts.port or 443)
-        except OSError as e:
+            der = fetch_server_cert(host, port)
+        except (OSError, ValueError, UnicodeError) as e:
             _err(f"cannot reach server: {e}")
             return 3
         if not fingerprint_matches(der, pin):
@@ -289,10 +308,13 @@ def _cmd_enroll(args, http_factory) -> int:
     finally:
         if rc != 0 and der is not None:
             # Failed enroll: restore the pin of the previous enrollment (or leave none).
-            if previous_pem is None:
-                paths.PINNED_CERT.unlink(missing_ok=True)
-            else:
-                _write_atomic(paths.PINNED_CERT, previous_pem)
+            try:
+                if previous_pem is None:
+                    paths.PINNED_CERT.unlink(missing_ok=True)
+                else:
+                    _write_atomic(paths.PINNED_CERT, previous_pem)
+            except OSError as e:  # keep the original exit code
+                _err(f"could not restore {paths.PINNED_CERT} ({e})")
     return rc
 
 

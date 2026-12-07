@@ -11,8 +11,31 @@ import hmac
 import re
 import socket
 import ssl
+from urllib.parse import urlsplit
 
 FETCH_TIMEOUT_SEC = 5.0
+
+PIN_MISSING_MSG = "device has no pinned certificate; re-enroll with --cert-sha256"
+
+
+class PinMissing(Exception):
+    """An https server URL without a pinned certificate: refuse to connect at all."""
+
+    def __init__(self) -> None:
+        super().__init__(PIN_MISSING_MSG)
+
+
+def require_pin(server_url: str, ca_path: str | None) -> str | None:
+    """The rule every client (HTTP and WebSocket) applies before connecting.
+
+    https:// needs ``ca_path`` (the pinned certificate) and returns it; there is never a
+    fallback to the system trust store. http:// (``--dev`` only) returns None.
+    """
+    if urlsplit(server_url).scheme.lower() == "http":
+        return None
+    if not ca_path:
+        raise PinMissing()
+    return ca_path
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 

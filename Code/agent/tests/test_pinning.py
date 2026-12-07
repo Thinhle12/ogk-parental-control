@@ -16,7 +16,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from ogk_agent.net.pinning import (
-    der_to_pem, fetch_server_cert, fingerprint_matches, normalize_fingerprint, pinned_context,
+    PIN_MISSING_MSG, PinMissing, der_to_pem, fetch_server_cert, fingerprint_matches,
+    normalize_fingerprint, pinned_context, require_pin,
 )
 
 
@@ -153,3 +154,17 @@ def test_pinned_context_checks_hostname(two_servers, tmp_path):
 def test_min_tls_1_2(tmp_path):
     pem, _, _ = make_cert(tmp_path, "c")
     assert pinned_context(pem).minimum_version == ssl.TLSVersion.TLSv1_2
+
+
+@pytest.mark.parametrize("ca", [None, ""])
+def test_require_pin_https_without_pin_refuses(ca):
+    with pytest.raises(PinMissing) as ei:
+        require_pin("https://ogk.lab:8443", ca)
+    assert str(ei.value) == PIN_MISSING_MSG
+    assert "re-enroll with --cert-sha256" in PIN_MISSING_MSG
+
+
+def test_require_pin_https_with_pin_and_http_dev():
+    assert require_pin("https://ogk.lab:8443", r"C:\x\pinned_server.pem") == r"C:\x\pinned_server.pem"
+    assert require_pin("HTTPS://ogk.lab", "p.pem") == "p.pem"
+    assert require_pin("http://127.0.0.1:8000", None) is None

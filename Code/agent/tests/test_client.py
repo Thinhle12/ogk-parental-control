@@ -124,9 +124,21 @@ def test_5xx_is_network_error(store, enrolled):
 
 
 def test_make_http():
-    c = make_http("https://example.test", None)
-    assert str(c.base_url).startswith("https://example.test") and c.timeout.read == 10
+    c = make_http("http://example.test", None)  # dev only
+    assert str(c.base_url).startswith("http://example.test") and c.timeout.read == 10
     c.close()
+
+
+def test_make_http_https_without_pin_refuses(monkeypatch):
+    from ogk_agent.net import client as client_mod
+    from ogk_agent.net.pinning import PinMissing
+
+    built = []
+    monkeypatch.setattr(client_mod.httpx, "Client", lambda *a, **kw: built.append(kw))
+    for ca in (None, ""):
+        with pytest.raises(PinMissing):
+            make_http("https://example.test", ca)
+    assert built == []  # no client, so no request can ever leave unpinned
 
 
 def test_make_http_uses_pinned_context(monkeypatch):
@@ -148,6 +160,7 @@ def test_make_http_uses_pinned_context(monkeypatch):
     c = make_http("https://example.test", r"C:\ProgramData\OGK\pinned_server.pem")
     c.close()
     assert seen == [r"C:\ProgramData\OGK\pinned_server.pem"] and captured["verify"] is ctx
+    assert captured["trust_env"] is False  # SSL_CERT_FILE / proxies cannot widen trust
 
 
 def _cert_failure(req):

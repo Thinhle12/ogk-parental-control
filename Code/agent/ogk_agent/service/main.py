@@ -15,7 +15,8 @@ from ogk_agent.core.clock import SystemClock, TrustedClock
 from ogk_agent.core.enforcer import Mode
 from ogk_agent.ipc.pipe_server import PipeServer
 from ogk_agent.net.client import ApiClient, make_http
-from ogk_agent.net.sync import Syncer
+from ogk_agent.net.pinning import PIN_MISSING_MSG, PinMissing, require_pin
+from ogk_agent.net.sync import Syncer, SyncOutcome
 from ogk_agent.service.engine import AgentEngine
 from ogk_agent.service.session import WtsSessions
 from ogk_agent.store.repo import Store
@@ -84,7 +85,18 @@ def _wait_for_device(stop: threading.Event, wait_sec: float):
     return None, None
 
 
-def _sync_loop(syncer: Syncer, stop: threading.Event, wake: threading.Event) -> None:
+class _UnpinnedSync:
+    """Stands in for the Syncer of an https device without a pinned certificate.
+
+    It never connects; each sync cycle logs the error and the agent keeps enforcing offline.
+    """
+
+    def run_once(self) -> SyncOutcome:
+        log.error(PIN_MISSING_MSG)
+        return SyncOutcome(ok=False)
+
+
+def _sync_loop(syncer: Syncer | _UnpinnedSync, stop: threading.Event, wake: threading.Event) -> None:
     while not stop.is_set():
         wake.clear()  # a wake-up that arrives during run_once triggers the next run at once
         try:
@@ -138,8 +150,14 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         on_sessions(sessions)
     engine = AgentEngine(store, tclock, clock, sessions, pipe)
 
-    http = http_factory(device.server_url, device.ca_path)
-    syncer = Syncer(ApiClient(http, store), store, tclock, engine.status)
+    http = None
+    try:
+        require_pin(device.server_url, device.ca_path)  # also for an injected http_factory
+        http = http_factory(device.server_url, device.ca_path)
+    except PinMissing:
+        syncer: Syncer | _UnpinnedSync = _UnpinnedSync()
+    else:
+        syncer = Syncer(ApiClient(http, store), store, tclock, engine.status)
     wake = threading.Event()
     sync_thread = threading.Thread(
         target=_sync_loop, args=(syncer, stop, wake), name="ogk-sync", daemon=True
@@ -179,5 +197,5 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         sync_thread.join(SYNC_JOIN_SEC)
         if sync_thread.is_alive():
             log.warning("sync thread did not stop within %ss", SYNC_JOIN_SEC)
-        else:
+        elif http is not None:
             http.close()

@@ -131,6 +131,13 @@ class Store:
         else:
             c.execute("COMMIT")
 
+    def close(self) -> None:
+        """Close this thread's connection (reopened on next use)."""
+        c = getattr(self._local, "conn", None)
+        if c is not None:
+            self._local.conn = None
+            c.close()
+
     # device
     def get_device(self) -> Device | None:
         r = self._conn().execute(
