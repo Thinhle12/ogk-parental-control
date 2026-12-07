@@ -1,9 +1,10 @@
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, utcnow_default
+from app.security.fieldcrypt import EncryptedText
 
 
 class AuditLog(Base):
@@ -16,7 +17,7 @@ class AuditLog(Base):
     target_type: Mapped[str | None] = mapped_column(String(32))
     target_id: Mapped[int | None]
     child_id: Mapped[int | None] = mapped_column(ForeignKey("children.id", ondelete="SET NULL"))
-    old_value_json: Mapped[str | None] = mapped_column(Text)
-    new_value_json: Mapped[str | None] = mapped_column(Text)
+    old_value_json: Mapped[str | None] = mapped_column(EncryptedText("audit_logs.old_value_json"))
+    new_value_json: Mapped[str | None] = mapped_column(EncryptedText("audit_logs.new_value_json"))
     ip_address: Mapped[str | None] = mapped_column(String(45))
     created_at: Mapped[datetime] = mapped_column(default=utcnow_default)

@@ -23,6 +23,7 @@ from app.routers import requests as requests_router
 from app.routers import reports as reports_router
 from app.services.auth_service import LoginRateLimiter
 from app.services.retention_service import retention_loop
+from app.security import fieldcrypt
 from app.security.signing import load_private_key
 
 
@@ -50,7 +51,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = make_engine(settings.database_url)
     app.state.SessionLocal = sessionmaker(bind=app.state.engine, expire_on_commit=False)
     Base.metadata.create_all(app.state.engine)
-    app.state.private_key = load_private_key(settings)
+    try:
+        app.state.private_key = load_private_key(settings)
+        fieldcrypt.set_key(fieldcrypt.load_data_key(settings))
+    except BaseException:
+        app.state.engine.dispose()  # refuse to start without leaking the pool
+        raise
     app.state.login_limiter = LoginRateLimiter(settings.login_rate_limit)
     app.state.register_limiter = LoginRateLimiter(settings.login_rate_limit)
 
