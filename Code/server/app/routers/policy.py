@@ -8,6 +8,7 @@ from app.schemas.policy import PolicyCreate, PolicyCreated, PolicyCurrent, Polic
 from app.security.rbac import client_ip, require_device, require_parent, require_reader
 from app.security.signing import public_key_b64
 from app.services import policy_service
+from app.services.enrollment_service import list_devices
 
 router = APIRouter(prefix="/policy", tags=["policy"])
 
@@ -19,6 +20,10 @@ def create_policy(
     p = policy_service.create_policy(
         db, request.app.state.private_key, parent.id, body.child_id, body.rules, client_ip(request)
     )
+    hub = request.app.state.hub
+    for device in list_devices(db, body.child_id):
+        if device.revoked_at is None:
+            hub.notify_policy_changed(device.id, p.version)  # non-blocking; the heartbeat reports it anyway
     return {"policy_id": p.id, "version": p.version}
 
 

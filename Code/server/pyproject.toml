@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]",
+    "websockets>=13",
     "sqlalchemy>=2.0",
     "pydantic-settings>=2",
     "passlib[argon2]>=1.7.4",
