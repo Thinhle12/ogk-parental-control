@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import logging
 import ssl
+import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 import httpx
@@ -15,6 +16,8 @@ from ogk_agent.store.repo import Store
 log = logging.getLogger(__name__)
 
 CERT_MISMATCH_MSG = "server certificate does not match the pinned certificate"
+# ensure_fresh_token refreshes an access token that expires within this margin
+REFRESH_MARGIN = timedelta(seconds=60)
 
 
 class NetworkError(Exception):
@@ -154,6 +157,9 @@ class ApiClient:
         self._http = http
         self._store = store
         self.last_server_time: datetime | None = None
+        # The sync and realtime threads share this client. The server rotates the refresh token,
+        # so two concurrent refreshes would make the second one fail (-> Unenrolled).
+        self._refresh_lock = threading.Lock()
 
     def _send(self, method: str, path: str, json: dict | None, access: str) -> httpx.Response:
         try:
@@ -163,10 +169,17 @@ class ApiClient:
         except httpx.RequestError as e:
             raise _network_error(e) from e
 
-    def _refresh(self) -> None:
-        dev = self._store.get_device()
-        if dev is None:
-            raise Unenrolled("no device")
+    def _refresh(self, stale_access: str) -> None:
+        """Refresh the tokens, unless another thread already replaced ``stale_access``."""
+        with self._refresh_lock:
+            dev = self._store.get_device()
+            if dev is None:
+                raise Unenrolled("no device")
+            if dev.access_token != stale_access:
+                return
+            self._refresh_locked(dev)
+
+    def _refresh_locked(self, dev) -> None:
         try:
             r = self._http.post("/enroll/refresh", json={"refresh_token": dev.refresh_token})
         except httpx.RequestError as e:
@@ -191,7 +204,7 @@ class ApiClient:
             raise Unenrolled("no device")
         r = self._send(method, path, json, dev.access_token)
         if r.status_code == 401 and _error_code(r) == "TOKEN_EXPIRED":
-            self._refresh()
+            self._refresh(dev.access_token)
             r = self._send(method, path, json, self._store.get_device().access_token)
         if r.status_code == 401 and _error_code(r) == "DEVICE_REVOKED":
             raise DeviceRevoked()
@@ -213,6 +226,22 @@ class ApiClient:
         if path == "/events" and r.status_code == 422:
             raise BatchRejected()
         raise ApiError(r.status_code, _error_code(r))
+
+    def ensure_fresh_token(self, rejected: str | None = None) -> str:
+        """The access token to present (e.g. on the WebSocket), refreshed first when needed.
+
+        Refreshes when the stored token expires within ``REFRESH_MARGIN`` or is ``rejected``
+        (the server refused it). Raises ``DeviceRevoked`` / ``Unenrolled`` / ``NetworkError``
+        like any other call.
+        """
+        dev = self._store.get_device()
+        if dev is None:
+            raise Unenrolled("no device")
+        expiring = dev.access_expires_at - REFRESH_MARGIN <= datetime.now(timezone.utc)
+        if expiring or (rejected is not None and rejected == dev.access_token):
+            self._refresh(dev.access_token)
+            dev = self._store.get_device()
+        return dev.access_token
 
     def get_policy(self) -> PolicyEnvelope | None:
         r = self._call("GET", "/policy/current", ok_404=True)

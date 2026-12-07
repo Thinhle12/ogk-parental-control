@@ -56,6 +56,26 @@ def apply_command(store: Store, cmd: PendingCommand, local_now: datetime) -> lis
     return []
 
 
+def process_command(store: Store, tclock: TrustedClock, cmd: PendingCommand) -> bool:
+    """Apply ``cmd`` exactly once per command id, whichever channel delivered it.
+
+    The heartbeat (sync thread) and the WebSocket (realtime thread) may deliver the same command;
+    ``mark_command_applied`` is a single INSERT OR IGNORE, so exactly one caller wins. Returns
+    True if the command was new, False for a duplicate id. The caller acks it either way.
+    """
+    if not store.mark_command_applied(str(cmd.id)):
+        return False
+    try:
+        drafts = apply_command(store, cmd, tclock.local_now())
+        pol = store.get_policy()
+        dev = store.get_device()
+        for d in drafts:
+            store.enqueue(d, dev.device_id, pol.policy_id if pol else None)
+    except Exception:
+        log.warning("failed to apply command id=%s type=%s", cmd.id, cmd.type, exc_info=True)
+    return True
+
+
 class Syncer:
     def __init__(self, api: ApiClient, store: Store, tclock: TrustedClock, status_fn: Callable[[], str]):
         self._api = api
@@ -119,18 +139,8 @@ class Syncer:
         return True
 
     def _process_commands(self, commands: list[PendingCommand]) -> None:
-        store = self._store
         for cmd in commands:
-            if store.mark_command_applied(str(cmd.id)):
-                try:
-                    now = self._tclock.local_now()
-                    drafts = apply_command(store, cmd, now)
-                    pol = store.get_policy()
-                    dev = store.get_device()
-                    for d in drafts:
-                        store.enqueue(d, dev.device_id, pol.policy_id if pol else None)
-                except Exception:
-                    log.warning("failed to apply command id=%s type=%s", cmd.id, cmd.type, exc_info=True)
+            process_command(self._store, self._tclock, cmd)
             try:
                 self._api.ack(cmd.id)
             except (NetworkError, ApiError) as exc:

@@ -1,3 +1,4 @@
+import threading
 from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
@@ -7,7 +8,7 @@ from conftest import FakeClock
 from ogk_agent.core.clock import LOCAL_TZ, TrustedClock
 from ogk_agent.core.usage import EventDraft
 from ogk_agent.net.client import ApiClient, NetworkError, PendingCommand, claim
-from ogk_agent.net.sync import Syncer, apply_command
+from ogk_agent.net.sync import Syncer, apply_command, process_command
 from ogk_agent.store.repo import Device, Store
 from ogk_shared.enums import EventType
 from server_fixtures import default_rules
@@ -277,3 +278,31 @@ def test_unenrolled_sets_state(syncer, store, enrolled, monkeypatch):
     out = syncer.run_once()
     assert out.unenrolled and not out.ok
     assert store.get_device().state == "unenrolled"
+
+
+def test_process_command_dedups_by_id(store, enrolled, tclock):
+    cmd = PendingCommand(31, "extend_minutes", {"minutes": 10})
+    assert process_command(store, tclock, cmd) is True
+    assert process_command(store, tclock, cmd) is False
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 600
+    assert [e.subject for e in store.peek_events()] == ["extend:10"]
+
+
+def test_process_command_two_threads_same_id_applied_once(store, enrolled, tclock):
+    # The heartbeat (sync thread) and the WebSocket (realtime thread) can deliver the same command.
+    cmd = PendingCommand(32, "extend_minutes", {"minutes": 5})
+    barrier = threading.Barrier(8)
+    results = []
+
+    def deliver():
+        barrier.wait()
+        results.append(process_command(store, tclock, cmd))
+
+    threads = [threading.Thread(target=deliver) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert sorted(results) == [False] * 7 + [True]
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 300
+    assert [e.subject for e in store.peek_events()] == ["extend:5"]

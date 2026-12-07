@@ -237,3 +237,94 @@ def test_naive_date_header_treated_as_utc(store, enrolled, monkeypatch):
         200, json={"policy_changed": False, "pending_commands": []}, headers={"Date": "x"})), store)
     api.heartbeat(None, 0, "ok")
     assert api.last_server_time == datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+
+
+def _token_store(tmp_path, expires_in):
+    st = Store(tmp_path / "tok.db")
+    st.save_device(Device(
+        "http://x", None, 1, 1, "acc-1", "ref-1", datetime.now(timezone.utc) + expires_in, "pk",
+        datetime.now(timezone.utc), "active", "kid",
+    ))
+    return st
+
+
+def _refresh_transport(calls, status=200, error_code="", delay=0.0):
+    import json as _json
+    import time as _time
+
+    def handler(request):
+        calls.append(_json.loads(request.content)["refresh_token"])
+        _time.sleep(delay)
+        if status != 200:
+            return httpx.Response(status, json={"error_code": error_code})
+        n = len(calls) + 1
+        return httpx.Response(200, json={
+            "access_token": f"acc-{n}", "refresh_token": f"ref-{n}",
+            "access_expires_at": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+        })
+    return httpx.MockTransport(handler)
+
+
+def test_ensure_fresh_token_keeps_a_valid_token(tmp_path):
+    calls = []
+    st = _token_store(tmp_path, timedelta(minutes=10))
+    api = ApiClient(httpx.Client(base_url="http://x", transport=_refresh_transport(calls)), st)
+    assert api.ensure_fresh_token() == "acc-1"
+    assert calls == []
+
+
+def test_ensure_fresh_token_refreshes_near_expiry(tmp_path):
+    calls = []
+    st = _token_store(tmp_path, timedelta(seconds=30))
+    api = ApiClient(httpx.Client(base_url="http://x", transport=_refresh_transport(calls)), st)
+    assert api.ensure_fresh_token() == "acc-2"
+    assert calls == ["ref-1"]
+    assert st.get_device().refresh_token == "ref-2"
+
+
+def test_ensure_fresh_token_rejected_token_is_refreshed_once(tmp_path):
+    calls = []
+    st = _token_store(tmp_path, timedelta(minutes=10))
+    api = ApiClient(httpx.Client(base_url="http://x", transport=_refresh_transport(calls)), st)
+    assert api.ensure_fresh_token(rejected="acc-1") == "acc-2"
+    # a token that was already replaced is not refreshed again
+    assert api.ensure_fresh_token(rejected="acc-1") == "acc-2"
+    assert calls == ["ref-1"]
+
+
+def test_ensure_fresh_token_concurrent_refresh_happens_once(tmp_path):
+    # The sync and realtime threads share one ApiClient; the server rotates the refresh token, so a
+    # second concurrent refresh with the old one would be rejected (-> Unenrolled).
+    import threading
+
+    calls = []
+    st = _token_store(tmp_path, timedelta(minutes=10))
+    api = ApiClient(httpx.Client(base_url="http://x", transport=_refresh_transport(calls, delay=0.2)), st)
+    barrier = threading.Barrier(4)
+    out, errors = [], []
+
+    def go():
+        barrier.wait()
+        try:
+            out.append(api.ensure_fresh_token(rejected="acc-1"))
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=go) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert errors == []
+    assert calls == ["ref-1"]
+    assert out == ["acc-2"] * 4
+
+
+@pytest.mark.parametrize("error_code, exc", [("DEVICE_REVOKED", DeviceRevoked), ("INVALID_TOKEN", Unenrolled)])
+def test_ensure_fresh_token_refresh_rejected(tmp_path, error_code, exc):
+    calls = []
+    st = _token_store(tmp_path, timedelta(seconds=0))
+    api = ApiClient(httpx.Client(base_url="http://x",
+                                 transport=_refresh_transport(calls, 401, error_code)), st)
+    with pytest.raises(exc):
+        api.ensure_fresh_token()

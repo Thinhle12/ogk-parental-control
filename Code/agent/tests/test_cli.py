@@ -17,6 +17,7 @@ from ogk_agent.store.repo import Device, Store
 
 
 _REAL_LOCAL_GROUPS = cli.local_groups
+_REAL_START_REALTIME = service_main.start_realtime
 
 _FAKE_DER = b"\x30\x03\x02\x01\x07"  # served by the stubbed fetch_server_cert
 _FAKE_SHA = hashlib.sha256(_FAKE_DER).hexdigest()
@@ -33,6 +34,14 @@ def data_dir(tmp_path, monkeypatch):
     # No real TLS server behind https://testserver: the pinned fetch returns a fixed DER.
     monkeypatch.setattr(cli, "fetch_server_cert", lambda host, port: _FAKE_DER)
     return d
+
+
+@pytest.fixture(autouse=True)
+def realtime_starts(monkeypatch):
+    """No real WebSocket from run-console tests (covered by test_realtime); records the calls."""
+    calls = []
+    monkeypatch.setattr(service_main, "start_realtime", lambda *a, **kw: calls.append((a, kw)))
+    return calls
 
 
 def _enroll_argv(code, *extra):
@@ -780,7 +789,7 @@ def _grant_me_full(path):
         None, None, dacl, None)
 
 
-def test_run_console_unpinned_https_device_stays_offline(data_dir, monkeypatch, caplog):
+def test_run_console_unpinned_https_device_stays_offline(data_dir, monkeypatch, caplog, realtime_starts):
     """An SP1-era device (https, no pinned cert) never connects; enforcement keeps ticking."""
     paths.DB_DIR.mkdir(parents=True, exist_ok=True)
     with contextlib.closing(Store(paths.DB_PATH)) as st:
@@ -809,6 +818,52 @@ def test_run_console_unpinned_https_device_stays_offline(data_dir, monkeypatch, 
     rc = cli.main(["run-console", "--dev"], http_factory=lambda u, c: calls.append((u, c)))
     assert rc == 0
     assert calls == []  # never built a client, so nothing went out unpinned
+    assert realtime_starts == []  # no WebSocket either
     assert len(ticks) >= 2
     assert any(msg in r.getMessage() and r.levelno == logging.ERROR for r in caplog.records)
     assert not any("sync failed" in r.getMessage() for r in caplog.records)
+
+
+def test_run_console_starts_realtime_thread(server, pairing_code, monkeypatch, realtime_starts):
+    assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
+    monkeypatch.setattr(service_main, "PipeServer", lambda allowed, **kw: FakePipe())
+    monkeypatch.setattr(service_main, "WtsSessions", FakeSessions)
+    monkeypatch.setattr(service_main, "TICK_SEC", 0.02)
+    made = []
+
+    class FakeRealtime:
+        def __init__(self, api, store, tclock, wake, *, ssl_context, stop):
+            made.append(self)
+            self.api, self.store, self.wake, self.ssl_context, self.stop = api, store, wake, ssl_context, stop
+            self.ran = threading.Event()
+
+        def run(self):
+            self.ran.set()
+            self.stop.wait()
+
+    monkeypatch.setattr(service_main, "start_realtime", _REAL_START_REALTIME)
+    monkeypatch.setattr(service_main, "RealtimeClient", FakeRealtime)
+    monkeypatch.setattr(service_main, "pinned_context", lambda pem: ("CTX", pem))
+    seen = {}
+    ticks = []
+    real_tick = engine_mod.AgentEngine.tick
+
+    def tick(self) -> Decision:
+        d = real_tick(self)
+        ticks.append(d)
+        if made and made[0].ran.is_set() and "thread" not in seen:
+            seen["thread"] = [t for t in threading.enumerate() if t.name == "ogk-realtime"]
+        if "thread" in seen or len(ticks) > 500:
+            signal.raise_signal(signal.SIGINT)
+        return d
+
+    monkeypatch.setattr(engine_mod.AgentEngine, "tick", tick)
+    rc = cli.main(["run-console", "--dev"], http_factory=_factory(server))
+    assert rc == 0
+    assert len(made) == 1
+    rt = made[0]
+    assert rt.ssl_context == ("CTX", str(paths.DATA_DIR / "pinned_server.pem"))
+    assert len(seen["thread"]) == 1 and seen["thread"][0].daemon
+    assert rt.stop.is_set()
+    seen["thread"][0].join(2)
+    assert not seen["thread"][0].is_alive()  # stopped and joined with the agent
