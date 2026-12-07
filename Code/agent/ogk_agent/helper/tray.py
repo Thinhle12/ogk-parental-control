@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import queue
 import threading
 from collections.abc import Callable
 
@@ -38,14 +39,27 @@ def make_icon_image(size: int = 64) -> Image.Image:
 
 
 class Tray:
-    """pystray icon running its own message loop thread."""
+    """pystray icon running its own message loop thread.
 
-    def __init__(self) -> None:
+    ``set_tooltip`` / ``notify`` only queue work for a small daemon thread, so a slow
+    or hung Explorer (Shell_NotifyIcon) can never stall the caller (the Tk thread).
+    """
+
+    _STOP = object()
+
+    def __init__(self, icon=None) -> None:
+        """``icon``: a ready pystray-like icon (tests); default builds the real one."""
+        self._text = format_status(None, None)
+        self._icon = icon if icon is not None else self._make_icon()
+        self._jobs: queue.Queue = queue.Queue()
+        self._worker = threading.Thread(target=self._work, name="ogk-tray-calls",
+                                        daemon=True)
+        self._worker.start()
+
+    def _make_icon(self):
         import pystray
 
-        self._text = format_status(None, None)
-        self._lock = threading.Lock()
-        self._icon = pystray.Icon(
+        return pystray.Icon(
             "ogk",
             make_icon_image(),
             self._text,
@@ -64,24 +78,27 @@ class Tray:
         self._icon.run_detached(setup)
 
     def set_tooltip(self, text: str) -> None:
-        with self._lock:
-            if text == self._text:
-                return
-            self._text = text
-            try:
-                self._icon.title = text
-                self._icon.update_menu()
-            except Exception:  # noqa: BLE001 - tray glitches must not kill the helper
-                log.exception("tray tooltip update failed")
+        self._jobs.put(("tooltip", text))
 
     def notify(self, text: str) -> None:
-        try:
-            self._icon.notify(text, _TITLE)
-        except Exception:  # noqa: BLE001
-            log.exception("tray notification failed")
+        self._jobs.put(("notify", text))
 
     def stop(self) -> None:
-        try:
-            self._icon.stop()
-        except Exception:  # noqa: BLE001
-            log.exception("tray stop failed")
+        self._jobs.put(self._STOP)
+        self._icon.stop()
+
+    def _work(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is self._STOP:
+                return
+            kind, text = job
+            try:
+                if kind == "notify":
+                    self._icon.notify(text, _TITLE)
+                elif text != self._text:
+                    self._text = text  # read by the menu item callback
+                    self._icon.title = text
+                    self._icon.update_menu()
+            except Exception:  # noqa: BLE001 - tray glitches must not kill the helper
+                log.exception("tray %s failed", kind)

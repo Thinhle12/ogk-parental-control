@@ -2,9 +2,12 @@
 
 ``python -m ogk_agent.helper.main [--dev | --dev-demo]``
 
-Threads: tkinter owns the main thread; the pipe reader runs in a daemon thread
-and hands messages over through a queue polled with ``root.after``; pystray runs
-its own thread. All decisions live in :class:`HelperController` (no GUI code).
+Threads: tkinter owns the main thread and never blocks on I/O. The pipe reader
+and writer are daemon threads (messages in through a queue polled with
+``root.after``, messages out through a queue). pystray runs its own thread, and
+tray calls go through a worker thread. All decisions live in
+:class:`HelperController` (no GUI code). The ``__main__`` path ends with
+``os._exit`` so pystray's non-daemon thread can never keep the process alive.
 """
 
 from __future__ import annotations
@@ -71,9 +74,9 @@ class HelperController:
     def _maybe_hello(self) -> None:
         if not (self._connected and self._tray_ready) or self._hello_sent:
             return
+        # The lock ack waits for the first locked ``state`` on this connection, so
+        # the service sees it after it has (re)started its lock episode.
         self._hello_sent = self._send("hello", **self._hello)
-        if self._hello_sent:
-            self._ack_lock_if_needed()
 
     def _ack_lock_if_needed(self) -> None:
         if self._lock_text is not None and not self._lock_acked and self._hello_sent:
@@ -161,7 +164,8 @@ class HelperController:
             log.warning("warn with invalid minutes ignored: %r", msg.get("minutes"))
             return
         self._ui.show_warning(minutes)
-        self._send("ack", what="warn_shown")
+        if self._hello_sent:
+            self._send("ack", what="warn_shown")
 
     def _on_toast(self, msg: dict) -> None:
         text = msg.get("text")
@@ -203,50 +207,104 @@ class _TkUI:
 
 
 class _PipeLink:
-    """Background thread keeping a PipeClient connected; events go to ``events``."""
+    """Keeps a PipeClient connected in background threads.
 
-    def __init__(self, events: queue.Queue, verify_server: bool) -> None:
+    Reader thread: connects (retrying every ``reconnect_sec``) and puts
+    ``("connected",)``, ``("message", msg)`` and ``("disconnected",)`` on ``events``.
+    Writer thread: drains the outgoing queue, so ``send`` never blocks the caller (the
+    Tk thread). A failed or timed-out write closes the connection (a cancelled
+    byte-mode write may have broken the line framing); messages still queued for a
+    dead connection are dropped, and the controller re-sends hello / acks after the
+    reconnect.
+    """
+
+    _STOP = object()
+
+    def __init__(self, events: queue.Queue, verify_server: bool, *,
+                 client_factory: Callable[[], object] | None = None,
+                 reconnect_sec: float = RECONNECT_SEC) -> None:
         self._events = events
         self._verify = verify_server
+        self._factory = client_factory or self._default_client
+        self._reconnect_sec = reconnect_sec
         self._stop = threading.Event()
-        self._lock = threading.Lock()  # serializes sends and guards _client
+        self._lock = threading.Lock()  # guards _client / _conn_id
         self._client = None
-        self._thread = threading.Thread(target=self._run, name="ogk-pipe", daemon=True)
+        self._conn_id = 0
+        self._out: queue.Queue = queue.Queue()
+        self._reader = threading.Thread(target=self._read_loop, name="ogk-pipe-read",
+                                        daemon=True)
+        self._writer = threading.Thread(target=self._write_loop, name="ogk-pipe-write",
+                                        daemon=True)
+
+    def _default_client(self):
+        from ogk_agent.ipc.pipe_client import PipeClient
+
+        return PipeClient(verify_server=self._verify)
+
+    @property
+    def connected(self) -> bool:
+        with self._lock:
+            return self._client is not None
 
     def start(self) -> None:
-        self._thread.start()
+        self._writer.start()
+        self._reader.start()
 
     def send(self, data: bytes) -> None:
+        """Queue one message for the current connection; never blocks."""
         with self._lock:
             if self._client is None:
                 raise ConnectionError("pipe not connected")
-            self._client.send(data)
+            conn_id = self._conn_id
+        self._out.put((conn_id, data))
 
     def stop(self) -> None:
         self._stop.set()
+        self._out.put(self._STOP)
         with self._lock:
             client = self._client
         if client is not None:
             client.close()
 
-    def _run(self) -> None:
-        from ogk_agent.ipc.pipe_client import PipeClient
-
-        while not self._stop.is_set():
-            client = PipeClient(verify_server=self._verify)
+    def _write_loop(self) -> None:
+        while True:
+            item = self._out.get()
+            if item is self._STOP:
+                return
+            conn_id, data = item
+            with self._lock:
+                client = self._client if conn_id == self._conn_id else None
+            if client is None:
+                continue  # queued for a connection that is gone
             try:
-                client.connect(timeout_sec=RECONNECT_SEC)
+                client.send(data)
+            except Exception as exc:  # noqa: BLE001 - any write failure ends the link
+                log.warning("pipe write failed, reconnecting: %s", exc)
+                client.close()  # the reader sees the close and reconnects
+
+    def _read_loop(self) -> None:
+        while not self._stop.is_set():
+            client = self._factory()
+            try:
+                client.connect(timeout_sec=self._reconnect_sec)
             except TimeoutError:
                 client.close()
-                continue  # connect() already waited RECONNECT_SEC
+                continue  # connect() already waited reconnect_sec
             except (ConnectionError, OSError) as exc:
                 log.warning("pipe connect failed: %s", exc)
                 client.close()
-                self._stop.wait(RECONNECT_SEC)
+                self._stop.wait(self._reconnect_sec)
                 continue
             with self._lock:
-                self._client = client
-            if self._stop.is_set():
+                # stop() sets the flag before reading _client under this lock, so
+                # either it closes this client or we see the flag here.
+                stopping = self._stop.is_set()
+                if not stopping:
+                    self._client = client
+                    self._conn_id += 1
+            if stopping:
+                client.close()
                 break
             self._events.put(("connected",))
             try:
@@ -259,7 +317,7 @@ class _PipeLink:
                     self._client = None
                 client.close()
                 self._events.put(("disconnected",))
-            self._stop.wait(RECONNECT_SEC)
+            self._stop.wait(self._reconnect_sec)
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -302,11 +360,54 @@ def _demo_script() -> list[tuple[int, dict]]:
     return steps
 
 
-def run(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+LOG_MAX_BYTES = 1024 * 1024
+LOG_BACKUPS = 2  # helper.log + 2 rotated files = 3 x 1 MB
+EXIT_WATCHDOG_SEC = 5
+
+
+def helper_log_path() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "OGK", "helper.log")
+
+
+def _setup_logging() -> None:
+    """stderr when there is a console; a rotating file under pythonw / the packaged exe."""
     if sys.stderr is not None:
-        logging.basicConfig(level=logging.INFO,
-                            format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        logging.basicConfig(level=logging.INFO, format=_LOG_FORMAT)
+        return
+    from logging.handlers import RotatingFileHandler
+
+    path = helper_log_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        handler = RotatingFileHandler(path, maxBytes=LOG_MAX_BYTES,
+                                      backupCount=LOG_BACKUPS, encoding="utf-8")
+    except OSError:
+        return  # no log rather than no helper
+    handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+
+
+def _teardown(steps: list[tuple[str, Callable[[], None]]]) -> None:
+    """Run every step even if earlier ones fail."""
+    for name, step in steps:
+        try:
+            step()
+        except Exception:  # noqa: BLE001
+            log.exception("teardown step %s failed", name)
+
+
+def run(argv: list[str] | None = None, *, exit_watchdog_sec: float | None = None) -> int:
+    """Run the helper until ``shutdown``; returns the exit code.
+
+    ``exit_watchdog_sec``: once teardown starts, force ``os._exit(0)`` if the process
+    is still alive after this many seconds (used by ``__main__``; tests leave it off).
+    """
+    args = parse_args(argv)
+    _setup_logging()
 
     import tkinter as tk
 
@@ -318,65 +419,81 @@ def run(argv: list[str] | None = None) -> int:
     root = tk.Tk()
     root.withdraw()
     overlay = Overlay(root)
-    tray = Tray()
     events: queue.Queue = queue.Queue()
-    ui = _TkUI(root, overlay, tray)
-
+    tray = None
     link = None
-    if args.dev_demo:
-        send: Callable[[bytes], None] = lambda _b: None  # noqa: E731
-    else:
-        link = _PipeLink(events, verify_server=not args.dev)
-        send = link.send
-    ctl = HelperController(ui, send, pid=os.getpid(), session_id=_session_id(),
-                           version=__version__)
-
-    def pump() -> None:
-        try:
-            while True:
-                event = events.get_nowait()
-                kind = event[0]
-                if kind == "message":
-                    ctl.on_message(event[1])
-                elif kind == "connected":
-                    ctl.on_connected()
-                elif kind == "disconnected":
-                    ctl.on_disconnected()
-                elif kind == "tray_ready":
-                    ctl.on_tray_ready()
-        except queue.Empty:
-            pass
-        except Exception:  # noqa: BLE001 - one bad message must not kill the helper
-            log.exception("helper event handling failed")
-        root.after(POLL_EVERY_MS, pump)
-
-    def report() -> None:
-        try:
-            ctl.send_report(idle_seconds(), foreground_exe())
-        except Exception:  # noqa: BLE001
-            log.exception("report failed")
-        root.after(REPORT_EVERY_MS, report)
-
-    tray.start(lambda: events.put(("tray_ready",)))
-    if link is not None:
-        link.start()  # connection events arrive via the queue
-    else:
-        ctl.on_connected()
-        for delay, msg in _demo_script():
-            root.after(delay, lambda m=msg: events.put(("message", m)))
-
-    root.after(POLL_EVERY_MS, pump)
-    root.after(REPORT_EVERY_MS, report)
     try:
+        tray = Tray()
+        ui = _TkUI(root, overlay, tray)
+        if args.dev_demo:
+            send: Callable[[bytes], None] = lambda _b: None  # noqa: E731
+        else:
+            link = _PipeLink(events, verify_server=not args.dev)
+            send = link.send
+        ctl = HelperController(ui, send, pid=os.getpid(), session_id=_session_id(),
+                               version=__version__)
+
+        def pump() -> None:
+            try:
+                while True:
+                    event = events.get_nowait()
+                    kind = event[0]
+                    if kind == "message":
+                        ctl.on_message(event[1])
+                    elif kind == "connected":
+                        ctl.on_connected()
+                    elif kind == "disconnected":
+                        ctl.on_disconnected()
+                    elif kind == "tray_ready":
+                        ctl.on_tray_ready()
+            except queue.Empty:
+                pass
+            except Exception:  # noqa: BLE001 - one bad message must not kill the helper
+                log.exception("helper event handling failed")
+            root.after(POLL_EVERY_MS, pump)
+
+        def report() -> None:
+            try:
+                ctl.send_report(idle_seconds(), foreground_exe())
+            except Exception:  # noqa: BLE001
+                log.exception("report failed")
+            root.after(REPORT_EVERY_MS, report)
+
+        tray.start(lambda: events.put(("tray_ready",)))
+        if link is not None:
+            link.start()  # connection events arrive via the queue
+        else:
+            ctl.on_connected()
+            for delay, msg in _demo_script():
+                root.after(delay, lambda m=msg: events.put(("message", m)))
+
+        root.after(POLL_EVERY_MS, pump)
+        root.after(REPORT_EVERY_MS, report)
         root.mainloop()
     finally:
+        if exit_watchdog_sec is not None:
+            watchdog = threading.Timer(exit_watchdog_sec, os._exit, args=(0,))
+            watchdog.daemon = True
+            watchdog.start()
+        steps: list[tuple[str, Callable[[], None]]] = []
         if link is not None:
-            link.stop()
-        tray.stop()
-        overlay.destroy()
-        root.destroy()
+            steps.append(("pipe", link.stop))
+        if tray is not None:
+            steps.append(("tray", tray.stop))
+        steps += [("overlay", overlay.destroy), ("tk", root.destroy)]
+        _teardown(steps)
     return 0
 
 
+def _main() -> None:
+    code = 1
+    try:
+        code = run(exit_watchdog_sec=EXIT_WATCHDOG_SEC)
+    finally:
+        logging.shutdown()
+        # pystray's message-loop thread is not a daemon: never wait for it.
+        os._exit(code)
+
+
 if __name__ == "__main__":
-    raise SystemExit(run())
+    _main()

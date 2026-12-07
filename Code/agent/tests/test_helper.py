@@ -181,6 +181,8 @@ def test_reconnect_while_locked_keeps_overlay_and_reacks():
     ctl.on_disconnected()
     assert ui.named("hide_lock") == []
     ctl.on_connected()
+    assert sent[-1]["type"] == "hello"
+    assert len(acks(sent, "lock_shown")) == 1  # not acked before a locked state
     ctl.on_message(state("locked", 0, "quota", 5))
     assert len(ui.named("show_lock")) == 1  # still visible, not re-created
     assert len(acks(sent, "lock_shown")) == 2
@@ -221,6 +223,25 @@ def test_warn_shows_and_acks():
     ctl.on_message({"v": 1, "type": "warn", "minutes": 5})
     assert ui.named("show_warning") == [("show_warning", 5)]
     assert len(acks(sent, "warn_shown")) == 1
+
+
+def test_warn_ack_waits_for_hello():
+    ctl, ui, sent = make_controller()
+    ctl.on_connected()  # tray not ready: no hello yet
+    ctl.on_message({"v": 1, "type": "warn", "minutes": 1})
+    assert ui.named("show_warning") == [("show_warning", 1)]
+    assert sent == []
+
+
+def test_lock_before_hello_acked_on_next_locked_state():
+    ctl, _, sent = make_controller()
+    ctl.on_connected()
+    ctl.on_message(state("locked", 0, "quota"))
+    assert acks(sent, "lock_shown") == []
+    ctl.on_tray_ready()
+    assert acks(sent, "lock_shown") == []
+    ctl.on_message(state("locked", 0, "quota"))
+    assert len(acks(sent, "lock_shown")) == 1
 
 
 def test_toast_and_shutdown():
@@ -275,3 +296,234 @@ def test_foreground_exe_returns_name_or_none():
 
     name = foreground_exe()
     assert name is None or (isinstance(name, str) and name and "\\" not in name)
+
+
+# --- pipe link: the Tk thread never blocks on pipe writes ------------------------
+
+class FakeClient:
+    """Connects at once; ``messages`` blocks until close; ``send`` may block or fail."""
+
+    def __init__(self, send_gate=None, fail=False):
+        import threading
+
+        self.closed = threading.Event()
+        self.send_gate = send_gate
+        self.fail = fail
+        self.sent = []
+
+    def connect(self, timeout_sec=5):
+        pass
+
+    def messages(self):
+        self.closed.wait(10)
+        return iter(())
+
+    def send(self, data):
+        if self.fail:
+            raise ConnectionError("broken")
+        if self.send_gate is not None:
+            self.send_gate.wait(10)
+        self.sent.append(data)
+
+    def close(self):
+        self.closed.set()
+
+
+def wait_until(pred, timeout=3.0):
+    import time
+
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return pred()
+
+
+def drain(q):
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait()[0])
+    return out
+
+
+def test_link_send_does_not_block_when_pipe_write_hangs():
+    import queue
+    import threading
+    import time
+
+    from ogk_agent.helper.main import _PipeLink
+
+    gate = threading.Event()
+    client = FakeClient(send_gate=gate)
+    events = queue.Queue()
+    link = _PipeLink(events, verify_server=False, client_factory=lambda: client,
+                     reconnect_sec=0.05)
+    link.start()
+    try:
+        assert wait_until(lambda: link.connected)
+        start = time.monotonic()
+        for _ in range(20):
+            link.send(b"x\n")
+        assert time.monotonic() - start < 0.2
+        gate.set()
+        assert wait_until(lambda: len(client.sent) == 20)
+    finally:
+        gate.set()
+        link.stop()
+
+
+def test_link_write_failure_closes_client_and_reconnects():
+    import queue
+
+    from ogk_agent.helper.main import _PipeLink
+
+    clients = [FakeClient(fail=True), FakeClient()]
+    made = []
+
+    def factory():
+        c = clients[len(made)] if len(made) < len(clients) else FakeClient()
+        made.append(c)
+        return c
+
+    events = queue.Queue()
+    link = _PipeLink(events, verify_server=False, client_factory=factory,
+                     reconnect_sec=0.05)
+    link.start()
+    try:
+        assert wait_until(lambda: link.connected)
+        link.send(b"hello\n")
+        assert wait_until(lambda: clients[0].closed.is_set())
+        assert wait_until(lambda: len(made) >= 2 and link.connected)
+        link.send(b"again\n")
+        assert wait_until(lambda: clients[1].sent == [b"again\n"])
+        assert drain(events)[:3] == ["connected", "disconnected", "connected"]
+    finally:
+        link.stop()
+
+
+def test_link_drops_messages_queued_for_a_dead_connection():
+    import queue
+    import threading
+
+    from ogk_agent.helper.main import _PipeLink
+
+    gate = threading.Event()
+    first = FakeClient(send_gate=gate)
+    second = FakeClient()
+    made = []
+
+    def factory():
+        c = first if not made else second
+        made.append(c)
+        return c
+
+    events = queue.Queue()
+    link = _PipeLink(events, verify_server=False, client_factory=factory,
+                     reconnect_sec=0.05)
+    link.start()
+    try:
+        assert wait_until(lambda: link.connected)
+        link.send(b"a\n")  # writer blocks on this one
+        link.send(b"stale\n")
+        first.close()  # connection dies while "stale" is still queued
+        assert wait_until(lambda: len(made) == 2 and link.connected)
+        gate.set()
+        link.send(b"fresh\n")
+        assert wait_until(lambda: second.sent == [b"fresh\n"])
+        assert b"stale\n" not in first.sent
+    finally:
+        gate.set()
+        link.stop()
+
+
+def test_link_send_without_connection_raises():
+    import queue
+
+    import pytest as _pytest
+
+    from ogk_agent.helper.main import _PipeLink
+
+    link = _PipeLink(queue.Queue(), verify_server=False)
+    with _pytest.raises(ConnectionError):
+        link.send(b"x\n")
+
+
+# --- tray calls and shutdown never stall the Tk thread -----------------------------
+
+class SlowIcon:
+    def __init__(self, gate):
+        self.gate = gate
+        self.calls = []
+        self.title = None
+        self.stopped = False
+
+    def notify(self, text, title=None):
+        self.gate.wait(10)
+        self.calls.append(("notify", text))
+
+    def update_menu(self):
+        self.calls.append(("menu", self.title))
+
+    def stop(self):
+        self.stopped = True
+
+
+def test_tray_calls_do_not_block_caller():
+    import threading
+    import time
+
+    from ogk_agent.helper.tray import Tray
+
+    gate = threading.Event()
+    icon = SlowIcon(gate)
+    tray = Tray(icon=icon)
+    start = time.monotonic()
+    tray.notify("a")
+    tray.set_tooltip("OGK — còn lại: 01:00")
+    tray.notify("b")
+    assert time.monotonic() - start < 0.1
+    gate.set()
+    assert wait_until(lambda: len(icon.calls) == 3)
+    assert icon.calls == [("notify", "a"), ("menu", "OGK — còn lại: 01:00"), ("notify", "b")]
+    tray.stop()
+    assert icon.stopped
+
+
+def test_teardown_runs_every_step_even_if_one_fails():
+    from ogk_agent.helper.main import _teardown
+
+    done = []
+
+    def boom():
+        raise RuntimeError("pipe stop failed")
+
+    _teardown([("pipe", boom), ("tray", lambda: done.append("tray")),
+               ("tk", lambda: done.append("tk"))])
+    assert done == ["tray", "tk"]
+
+
+def test_logs_to_rotating_file_without_console(tmp_path, monkeypatch):
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    from ogk_agent.helper import main as helper_main
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(sys, "stderr", None)
+    root = logging.getLogger()
+    before = list(root.handlers)
+    old_level = root.level
+    try:
+        helper_main._setup_logging()
+        added = [h for h in root.handlers if h not in before]
+        assert len(added) == 1 and isinstance(added[0], RotatingFileHandler)
+        h = added[0]
+        assert h.maxBytes == 1024 * 1024 and h.backupCount == 2
+        assert Path(h.baseFilename) == tmp_path / "OGK" / "helper.log"
+    finally:
+        for h in root.handlers[:]:
+            if h not in before:
+                root.removeHandler(h)
+                h.close()
+        root.setLevel(old_level)
