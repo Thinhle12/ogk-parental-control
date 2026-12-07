@@ -16,17 +16,26 @@ from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import Integer, Text
+from sqlalchemy import Integer, Text, text
 from sqlalchemy.types import TypeDecorator
 
 from app.config import Settings
-from app.security.keyfile import load_or_create_key
+from app.security.keyfile import KeyUnreadable, load_or_create_key
 
 PREFIX = "enc:v1:"
 KEY_SIZE = 32
 _NONCE = 12
 _TAG = 16
 DATA_KEY_LABEL = "data encryption key"
+# Every column stored as ``enc:v1:...`` (table -> columns).
+ENCRYPTED_COLUMNS: dict[str, tuple[str, ...]] = {
+    "children": ("name", "birth_year"),
+    "child_requests": ("message", "response_message"),
+    "audit_logs": ("old_value_json", "new_value_json"),
+}
+DATA_KEY_MISSING_MSG = (
+    "data key missing but database holds encrypted data; restore the key file or set OGK_DATA_KEY_B64"
+)
 
 _aead: AESGCM | None = None
 
@@ -42,8 +51,29 @@ def set_key(key: bytes) -> None:
     _aead = AESGCM(key)
 
 
-def load_data_key(settings: Settings) -> bytes:
-    """Env ``OGK_DATA_KEY_B64`` first, then ``data_key_file``; generated and saved if neither exists."""
+def db_holds_encrypted_data(conn) -> bool:
+    """True if any encrypted column of the database on ``conn`` holds an ``enc:v1:`` value."""
+    for table, cols in ENCRYPTED_COLUMNS.items():
+        for col in cols:
+            if conn.execute(
+                text(f"SELECT 1 FROM {table} WHERE substr({col}, 1, :n) = :p LIMIT 1"),
+                {"n": len(PREFIX), "p": PREFIX},
+            ).first():
+                return True
+    return False
+
+
+def load_data_key(settings: Settings, engine=None) -> bytes:
+    """Env ``OGK_DATA_KEY_B64`` first, then ``data_key_file``; generated and saved if neither exists.
+
+    With ``engine``, a new key is never generated over a database that already holds encrypted
+    values (the old key file was lost): that raises ``KeyUnreadable`` and changes nothing.
+    """
+    if (engine is not None and not settings.data_key_b64
+            and not Path(settings.data_key_file).exists()):
+        with engine.connect() as conn:
+            if db_holds_encrypted_data(conn):
+                raise KeyUnreadable(DATA_KEY_MISSING_MSG)
     return load_or_create_key(
         settings.data_key_b64, Path(settings.data_key_file), KEY_SIZE, label=DATA_KEY_LABEL
     )

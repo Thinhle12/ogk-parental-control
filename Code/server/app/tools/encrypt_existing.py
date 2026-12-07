@@ -17,11 +17,7 @@ from app.database import make_engine
 from app.security import fieldcrypt
 from app.security.keyfile import KeyUnreadable
 
-COLUMNS: dict[str, tuple[str, ...]] = {
-    "children": ("name", "birth_year"),
-    "child_requests": ("message", "response_message"),
-    "audit_logs": ("old_value_json", "new_value_json"),
-}
+COLUMNS: dict[str, tuple[str, ...]] = fieldcrypt.ENCRYPTED_COLUMNS
 
 
 def _load_key(settings: Settings) -> bytes:

@@ -235,7 +235,10 @@ class RealtimeClient:
             if cmd is None:
                 log.warning("realtime: ignored a malformed command")
                 return
-            new = process_command(self._store, self._tclock, cmd)
+            try:
+                new = process_command(self._store, self._tclock, cmd)
+            except Exception:  # noqa: BLE001 - logged there; no ack, so the server re-sends it
+                return
             # Acked even if it was a duplicate: the server must stop re-sending it.
             ws.send(json.dumps({"v": PROTOCOL_VERSION, "type": "ack", "id": cmd.id}))
             if new:

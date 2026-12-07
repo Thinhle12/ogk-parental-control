@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -18,6 +19,11 @@ from ogk_agent.store.db import connect
 
 MAX_QUEUE_EVENTS = 50_000
 MAX_QUEUE_AGE_DAYS = 30
+
+log = logging.getLogger(__name__)
+UNDECRYPTABLE_MSG = "stored device token cannot be decrypted; re-enroll this device"
+_undecryptable_seen: set[str] = set()  # one ERROR per distinct stored blob per process
+_undecryptable_lock = threading.Lock()
 
 
 def _seal(token: str) -> str:
@@ -147,7 +153,19 @@ class Store:
         ).fetchone()
         if r is None:
             return None
-        return Device(r[0], r[1], r[2], r[3], _unseal(r[4]), _unseal(r[5]), _dt(r[6]), r[7], _dt(r[8]), r[9], r[10])
+        try:
+            access, refresh, state = _unseal(r[4]), _unseal(r[5]), r[9]
+        except dpapi.DpapiError:
+            # DB copied from another machine, or corrupt: never raise (the service would
+            # crash-loop). Read as unenrolled with no tokens, so nothing connects or enforces.
+            key = hashlib.sha256(f"{r[4]}|{r[5]}".encode()).hexdigest()
+            with _undecryptable_lock:
+                first = key not in _undecryptable_seen
+                _undecryptable_seen.add(key)
+            if first:
+                log.error(UNDECRYPTABLE_MSG)
+            access, refresh, state = "", "", "unenrolled"
+        return Device(r[0], r[1], r[2], r[3], access, refresh, _dt(r[6]), r[7], _dt(r[8]), state, r[10])
 
     def save_device(self, d: Device) -> None:
         with self._tx() as c:
@@ -318,6 +336,11 @@ class Store:
                 (cid, _iso(datetime.now(timezone.utc))),
             )
             return cur.rowcount == 1
+
+    def unmark_command_applied(self, cid: str) -> None:
+        """Undo :meth:`mark_command_applied` when applying the command failed."""
+        with self._tx() as c:
+            c.execute("DELETE FROM applied_commands WHERE command_id=?", (cid,))
 
     # clock anchor
     def get_anchor(self) -> ClockAnchor | None:

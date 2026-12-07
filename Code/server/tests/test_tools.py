@@ -195,3 +195,79 @@ def test_cert_fingerprint_rejects_bad_input(tmp_path, capsys):
     assert cert_fingerprint.main([str(bad)]) == 2
     assert cert_fingerprint.main([str(tmp_path / "missing.pem")]) == 2
     assert cert_fingerprint.main([]) == 2
+
+
+def _file_keyed(settings, tmp_path):
+    """Settings whose keys live only in (auto-generated) key files, as on a default install."""
+    from app.main import create_app
+
+    s = settings.model_copy(update={
+        "data_key_b64": None, "data_key_file": str(tmp_path / "keys" / "data_key.b64"),
+        "signing_key_b64": None, "signing_key_file": str(tmp_path / "keys" / "signing_key.b64"),
+    })
+    create_app(s).state.engine.dispose()  # generates both key files
+    return s
+
+
+def _exported(out: str) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def test_export_key_prints_labelled_keys_that_restore_the_server(settings, tmp_path, capsys):
+    """I2(b): an auto-generated (DPAPI-protected) key can be backed up as OGK_*_KEY_B64."""
+    import base64
+
+    from app.security.keyfile import load_or_create_key
+    from app.tools import export_key
+
+    s = _file_keyed(settings, tmp_path)
+    capsys.readouterr()
+    assert export_key.main(["--data"], settings=s) == 0
+    cap = capsys.readouterr()
+    got = _exported(cap.out)
+    assert list(got) == ["OGK_DATA_KEY_B64"]
+    assert "secret" in cap.err.lower()
+    data = load_or_create_key(None, Path(s.data_key_file), 32, label="x")
+    assert base64.b64decode(got["OGK_DATA_KEY_B64"]) == data
+
+    assert export_key.main(["--signing"], settings=s) == 0
+    got = _exported(capsys.readouterr().out)
+    assert list(got) == ["OGK_SIGNING_KEY_B64"]
+    signing = load_or_create_key(None, Path(s.signing_key_file), 32, label="x")
+    assert base64.b64decode(got["OGK_SIGNING_KEY_B64"]) == signing
+
+    assert export_key.main(["--data", "--signing"], settings=s) == 0
+    assert list(_exported(capsys.readouterr().out)) == ["OGK_DATA_KEY_B64", "OGK_SIGNING_KEY_B64"]
+
+
+def test_export_key_requires_an_explicit_flag(settings, tmp_path, capsys):
+    from app.tools import export_key
+
+    s = _file_keyed(settings, tmp_path)
+    capsys.readouterr()
+    assert export_key.main([], settings=s) == 2
+    assert export_key.main(["--bogus"], settings=s) == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_export_key_never_creates_a_key(settings, tmp_path, capsys):
+    from app.tools import export_key
+
+    s = settings.model_copy(update={
+        "data_key_b64": None, "data_key_file": str(tmp_path / "none" / "data_key.b64"),
+        "signing_key_b64": None, "signing_key_file": str(tmp_path / "none" / "signing_key.b64"),
+    })
+    assert export_key.main(["--data"], settings=s) == 2
+    assert export_key.main(["--signing"], settings=s) == 2
+    assert capsys.readouterr().out == ""
+    assert not (tmp_path / "none").exists()
+
+
+def test_export_key_runs_as_module():
+    out = subprocess.run(
+        [sys.executable, "-m", "app.tools.export_key"],
+        cwd=SERVER_DIR, capture_output=True, text=True, timeout=60,
+    )
+    assert out.returncode == 2  # no flag: usage only, nothing printed to stdout
+    assert out.stdout == ""
+    assert "--data" in out.stderr

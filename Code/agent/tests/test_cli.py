@@ -423,6 +423,27 @@ def test_status_not_enrolled(capsys):
     assert "not enrolled" in capsys.readouterr().out
 
 
+def _tamper_token():
+    """What a DB copied from another machine looks like: the token blob does not decrypt here."""
+    import sqlite3
+    from ogk_shared import dpapi
+    c = sqlite3.connect(str(paths.DB_PATH))
+    c.execute("UPDATE device SET access_token=?", (dpapi.to_text(b"not-a-valid-blob"),))
+    c.commit()
+    c.close()
+
+
+def test_status_undecryptable_token_says_reenroll(server, pairing_code, capsys):
+    """M3: status shows the unenrolled state and the re-enroll hint instead of a traceback."""
+    assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
+    _tamper_token()
+    capsys.readouterr()
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "device state: unenrolled" in out
+    assert "re-enroll" in out
+
+
 def test_bad_arguments_exit_2(capsys):
     assert cli.main(["enroll", "--server", "x"]) == 2
     assert cli.main(["frobnicate"]) == 2
@@ -835,6 +856,74 @@ def test_run_console_unpinned_https_device_stays_offline(data_dir, monkeypatch, 
     assert len(ticks) >= 2
     assert any(msg in r.getMessage() and r.levelno == logging.ERROR for r in caplog.records)
     assert not any("sync failed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("damage", ["missing", "garbage"])
+def test_run_console_unreadable_pinned_pem_stays_offline(data_dir, monkeypatch, caplog, realtime_starts,
+                                                         damage):
+    """I1: a deleted or corrupt pinned PEM must not crash-loop the service; enforcement keeps ticking."""
+    paths.DB_DIR.mkdir(parents=True, exist_ok=True)
+    pem = paths.DATA_DIR / "pinned_server.pem"
+    if damage == "garbage":
+        pem.write_text("not a certificate\n", encoding="ascii")
+    with contextlib.closing(Store(paths.DB_PATH)) as st:
+        st.save_device(Device(
+            "https://testserver", str(pem), 7, 3, "a", "r", datetime(2026, 12, 7, tzinfo=timezone.utc),
+            "pk", datetime(2026, 12, 1, tzinfo=timezone.utc), "enrolled", "kid",
+        ))
+    monkeypatch.setattr(service_main, "PipeServer", lambda allowed, **kw: FakePipe())
+    monkeypatch.setattr(service_main, "WtsSessions", FakeSessions)
+    monkeypatch.setattr(service_main, "TICK_SEC", 0.02)
+    caplog.set_level(logging.ERROR)
+    msg = "pinned certificate missing or unreadable; re-enroll with --cert-sha256"
+    ticks = []
+    real_tick = engine_mod.AgentEngine.tick
+
+    def tick(self) -> Decision:
+        d = real_tick(self)
+        ticks.append(d)
+        logged = any(msg in r.getMessage() for r in caplog.records)
+        if (len(ticks) >= 2 and logged) or len(ticks) > 500:
+            signal.raise_signal(signal.SIGINT)
+        return d
+
+    monkeypatch.setattr(engine_mod.AgentEngine, "tick", tick)
+    from ogk_agent.net.client import make_http
+    rc = cli.main(["run-console", "--dev"], http_factory=make_http)  # the real factory
+    assert rc == 0
+    assert realtime_starts == []
+    assert len(ticks) >= 2
+    assert any(msg in r.getMessage() and r.levelno == logging.ERROR for r in caplog.records)
+    assert not any("sync failed" in r.getMessage() for r in caplog.records)
+
+
+def test_run_console_undecryptable_token_keeps_ticking(server, pairing_code, monkeypatch, caplog):
+    """M3: a token that cannot be decrypted must not crash-loop the service loop."""
+    assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
+    _tamper_token()
+    monkeypatch.setattr(service_main, "PipeServer", lambda allowed, **kw: FakePipe())
+    monkeypatch.setattr(service_main, "WtsSessions", FakeSessions)
+    monkeypatch.setattr(service_main, "TICK_SEC", 0.02)
+    caplog.set_level(logging.WARNING)
+    ticks = []
+    real_tick = engine_mod.AgentEngine.tick
+
+    def tick(self) -> Decision:
+        d = real_tick(self)
+        ticks.append(d)
+        if len(ticks) >= 3:
+            signal.raise_signal(signal.SIGINT)
+        return d
+
+    monkeypatch.setattr(engine_mod.AgentEngine, "tick", tick)
+    rc = cli.main(["run-console", "--dev"], http_factory=_factory(server))
+    assert rc == 0
+    assert len(ticks) >= 3
+    assert not any("tick failed" in r.getMessage() for r in caplog.records)
+    assert not any("sync failed" in r.getMessage() for r in caplog.records)
+    errs = [r for r in caplog.records
+            if "stored device token cannot be decrypted; re-enroll this device" in r.getMessage()]
+    assert len(errs) == 1
 
 
 def test_run_console_starts_realtime_thread(server, pairing_code, monkeypatch, realtime_starts):

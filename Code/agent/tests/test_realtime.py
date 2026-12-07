@@ -195,6 +195,28 @@ def test_duplicate_command_not_applied_twice(tmp_path):
         assert len(h.store.peek_events()) == 1
 
 
+def test_failed_apply_not_acked_and_redelivery_applies(tmp_path, monkeypatch):
+    """M4: a command whose apply raises is not acked; the next delivery applies it."""
+    import ogk_agent.net.sync as sync_mod
+    real = sync_mod.apply_command
+    calls = []
+
+    def flaky(store, c, now):
+        calls.append(c.id)
+        if len(calls) == 1:
+            raise RuntimeError("disk full")
+        return real(store, c, now)
+
+    monkeypatch.setattr(sync_mod, "apply_command", flaky)
+    with Harness(tmp_path, [send_then_drain(cmd(9, "extend_minutes", {"minutes": 10}),
+                                            cmd(9, "extend_minutes", {"minutes": 10}))]) as h:
+        assert h.wait(lambda: h.server.acks() == [9])
+        assert calls == [9, 9]
+        assert h.store.get_usage(h.tclock.local_now().date()).bonus_sec == 600
+        assert h.store.command_applied("9")
+    assert h.server.acks() == [9]  # the failed first delivery was never acked
+
+
 def test_policy_changed_sets_wake(tmp_path):
     with Harness(tmp_path, [send_then_drain({"v": 1, "type": "policy_changed", "version": 4})]) as h:
         assert h.wake.wait(5)

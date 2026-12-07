@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import ssl
 import threading
 import time
 from typing import Callable
@@ -15,7 +16,9 @@ from ogk_agent.core.clock import SystemClock, TrustedClock
 from ogk_agent.core.enforcer import Mode
 from ogk_agent.ipc.pipe_server import PipeServer
 from ogk_agent.net.client import ApiClient, make_http
-from ogk_agent.net.pinning import PIN_MISSING_MSG, PinMissing, pinned_context, require_pin
+from ogk_agent.net.pinning import (
+    PIN_MISSING_MSG, PIN_UNREADABLE_MSG, PinMissing, pinned_context, require_pin,
+)
 from ogk_agent.net.realtime import RealtimeClient
 from ogk_agent.net.sync import Syncer, SyncOutcome
 from ogk_agent.service.engine import AgentEngine
@@ -91,10 +94,14 @@ class _UnpinnedSync:
     """Stands in for the Syncer of an https device without a pinned certificate.
 
     It never connects; each sync cycle logs the error and the agent keeps enforcing offline.
+    Also used when the pinned PEM is missing or unreadable (``message`` says which).
     """
 
+    def __init__(self, message: str = PIN_MISSING_MSG) -> None:
+        self.message = message
+
     def run_once(self) -> SyncOutcome:
-        log.error(PIN_MISSING_MSG)
+        log.error(self.message)
         return SyncOutcome(ok=False)
 
 
@@ -181,6 +188,9 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         http = http_factory(device.server_url, device.ca_path)
     except PinMissing:
         syncer: Syncer | _UnpinnedSync = _UnpinnedSync()
+    except (OSError, ssl.SSLError):  # pinned PEM deleted or corrupt: stay offline, keep enforcing
+        log.error(PIN_UNREADABLE_MSG)
+        syncer = _UnpinnedSync(PIN_UNREADABLE_MSG)
     else:
         api = ApiClient(http, store)  # shared by both threads (one token refresh at a time)
         syncer = Syncer(api, store, tclock, engine.status)
@@ -191,7 +201,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
     sync_thread.start()
     realtime_thread = None
     if api is None:
-        log.error("realtime channel not started: %s", PIN_MISSING_MSG)
+        log.error("realtime channel not started: %s", syncer.message)
     else:
         realtime_thread = start_realtime(api, store, tclock, wake, stop, device)
 

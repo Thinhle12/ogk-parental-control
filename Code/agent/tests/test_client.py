@@ -60,6 +60,24 @@ def test_refresh_failure_raises_unenrolled(server, enrolled, store, monkeypatch)
         ApiClient(server, store).heartbeat(None, 0, "ok")
 
 
+def test_undecryptable_token_raises_unenrolled_without_request(tmp_path):
+    """M3: a device whose token cannot be decrypted reads as unenrolled; nothing is sent."""
+    sent = []
+    http = httpx.Client(base_url="http://testserver",
+                        transport=httpx.MockTransport(lambda req: sent.append(req) or httpx.Response(500)))
+    st = Store(tmp_path / "agent.db")
+    st.save_device(Device(
+        "http://testserver", None, 7, 3, "", "", datetime.now(timezone.utc) + timedelta(hours=1),
+        "pk", datetime.now(timezone.utc), "unenrolled", "kid",
+    ))
+    api = ApiClient(http, st)
+    with pytest.raises(Unenrolled):
+        api.heartbeat(None, 0, "ok")
+    with pytest.raises(Unenrolled):
+        api.ensure_fresh_token()
+    assert sent == []
+
+
 def test_get_policy_404_none_then_verified(server, parent, enrolled, store, post_policy):
     from server_fixtures import default_rules
 

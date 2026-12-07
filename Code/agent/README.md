@@ -72,13 +72,14 @@ Demo giao diện không cần agent: `.venv\Scripts\python -m ogk_agent.helper.m
 
 - Sau `enroll`, mọi kết nối HTTP và WebSocket chỉ tin đúng chứng chỉ đã ghim (`pinned_server.pem`), không bao giờ quay về kho chứng chỉ của hệ thống. Lệnh đi qua WebSocket `wss://<server>/ws/device` tới Agent trong vài chục mili giây (đo trên loopback có TLS: khoảng 0,03–0,05 giây); heartbeat 60 giây vẫn chạy và giao lại lệnh nếu WebSocket rớt.
 - **Đổi chứng chỉ thì phải ghép đôi lại.** Chứng chỉ server hết hạn, được cấp lại, hoặc tên máy trong `--server` không còn nằm trong SAN: Agent từ chối kết nối (log `server certificate does not match the pinned certificate`) và **ở trạng thái offline** cho tới khi Administrator chạy lại `enroll` với mã ghép đôi mới và `--cert-sha256` mới. Trong lúc offline, Agent vẫn cưỡng chế theo chính sách đã lưu.
+- **File chứng chỉ ghim bị xoá hoặc hỏng** (`pinned_server.pem`): service không dừng; log một dòng ERROR `pinned certificate missing or unreadable; re-enroll with --cert-sha256`, không mở WebSocket, mỗi chu kỳ đồng bộ ghi lại lỗi đó và vẫn cưỡng chế offline theo chính sách đã lưu cho tới khi `enroll` lại.
 
 ## 4b. Bảo vệ token (DPAPI)
 
 - Access token và refresh token trong `agent.db` được mã hóa bằng DPAPI **phạm vi máy** (tiền tố `dpapi:v1:`). DB cũ có token thô được tự mã hóa lại ở lần mở đầu tiên.
 - **Chặn được:** sao chép `agent.db` (hoặc ổ đĩa, bản sao lưu) sang máy khác rồi đọc token; mở file bằng công cụ SQLite hay `strings` chỉ thấy chuỗi đã mã hóa.
 - **Không chặn được:** một tiến trình bất kỳ đang chạy **trên chính máy đó** gọi DPAPI phạm vi máy để giải mã. Lớp chặn ở đây là ACL của `%ProgramData%\OGK` (chỉ SYSTEM và Administrators), không phải DPAPI. Administrator của máy luôn đọc được token.
-- Token không giải mã được (DB chép từ máy khác, hoặc hỏng): Agent báo lỗi và cần `enroll` lại.
+- Token không giải mã được (DB chép từ máy khác, hoặc hỏng): Agent không crash; log một lần ERROR `stored device token cannot be decrypted; re-enroll this device`, coi thiết bị là `unenrolled` (không kết nối server, không cưỡng chế) và `ogk-agent status` in `device state: unenrolled` kèm gợi ý `enroll` lại.
 
 ## 5. Vị trí dữ liệu và log
 

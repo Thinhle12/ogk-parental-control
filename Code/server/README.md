@@ -59,8 +59,14 @@ Server cần HTTPS (cookie phiên có cờ `Secure`). Trong lab dùng chứng ch
 - **Khoá ký chính sách:** nếu không đặt `OGK_SIGNING_KEY_B64`, server tự sinh file khoá (mặc định `./data/signing_key.b64`, tương đối theo thư mục chạy) và ghi cảnh báo log `ogk.signing`. Hãy sao lưu khoá này; đặt `OGK_SIGNING_KEY_FILE` là đường dẫn tuyệt đối hoặc dùng `OGK_SIGNING_KEY_B64`. Agent ghim (pin) public key tương ứng, mất khoá = mọi agent đã ghép phải ghép lại.
 - **Khoá dữ liệu (AES-GCM):** mã hoá `children.name`, `children.birth_year`, `child_requests.message`, `child_requests.response_message`, `audit_logs.old_value_json`, `audit_logs.new_value_json` (giá trị lưu có tiền tố `enc:v1:`). Thứ tự nạp: `OGK_DATA_KEY_B64`, rồi file `OGK_DATA_KEY_FILE`; chưa có cả hai thì server sinh khoá ngẫu nhiên, lưu vào file và ghi cảnh báo khuyên sao lưu.
 - **File khoá trên Windows được bảo vệ bằng DPAPI phạm vi người dùng** (tiền tố `dpapi:v1:`): chỉ đúng tài khoản Windows đã tạo file mới giải mã được. File base64 thuần kiểu cũ vẫn đọc được và được ghi lại dạng bảo vệ. Ngoài Windows, file giữ base64 thuần với quyền `0600` kèm WARNING.
-- **Sao lưu khoá:** khoá dữ liệu không có cách khôi phục nào ngoài bản sao lưu. Cách khuyên dùng: chép giá trị base64 của khoá vào biến môi trường `OGK_DATA_KEY_B64` (và `OGK_SIGNING_KEY_B64`) và cất một bản ra ngoài máy chủ (ví dụ trình quản lý mật khẩu). Bản sao của file `dpapi:v1:` **không** dùng được trên máy khác hay tài khoản khác.
-- **Mất khoá thì server không khởi động:** nếu file khoá có mà không giải mã được (đổi tài khoản chạy server, đổi máy, file hỏng), hoặc `OGK_*_KEY_B64` sai độ dài, server dừng ngay lúc khởi động với lỗi rõ ràng và **không bao giờ tự sinh khoá mới đè lên file**. Luôn chạy server bằng cùng một tài khoản Windows.
+- **Sao lưu khoá:** khoá dữ liệu không có cách khôi phục nào ngoài bản sao lưu. File khoá tự sinh chỉ có dạng `dpapi:v1:`, nên lấy giá trị base64 bằng công cụ (chạy bằng đúng tài khoản Windows chạy server; phải chọn rõ `--data` và/hoặc `--signing`, không có cờ thì không in gì):
+
+```
+.venv/Scripts/python -m app.tools.export_key --data --signing
+```
+
+  Lệnh in ra stdout các dòng `OGK_DATA_KEY_B64=...` và `OGK_SIGNING_KEY_B64=...` (stderr nhắc đây là bí mật), không bao giờ tự tạo khoá. Cất các dòng này ra ngoài máy chủ (ví dụ trình quản lý mật khẩu); khi khôi phục trên máy hoặc tài khoản khác thì đặt chúng làm biến môi trường. Bản sao của file `dpapi:v1:` **không** dùng được trên máy khác hay tài khoản khác.
+- **Mất khoá thì server không khởi động:** nếu file khoá có mà không giải mã được (đổi tài khoản chạy server, đổi máy, file hỏng), hoặc `OGK_*_KEY_B64` sai độ dài, server dừng ngay lúc khởi động với lỗi rõ ràng và **không bao giờ tự sinh khoá mới đè lên file**. Nếu file khoá dữ liệu bị xoá (và không đặt `OGK_DATA_KEY_B64`) trong khi DB đã có giá trị `enc:v1:`, server cũng dừng với lỗi `data key missing but database holds encrypted data; restore the key file or set OGK_DATA_KEY_B64` và không sinh khoá mới; DB rỗng hoặc chỉ có dữ liệu chữ thường cũ thì vẫn sinh khoá như bình thường. Luôn chạy server bằng cùng một tài khoản Windows.
 - **`encrypt_existing`:** DB tạo từ trước khi có mã hoá còn dữ liệu chữ thường (vẫn đọc được). Mã hoá chúng một lần bằng:
 
 ```

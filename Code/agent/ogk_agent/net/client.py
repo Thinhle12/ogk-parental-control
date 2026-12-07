@@ -173,7 +173,7 @@ class ApiClient:
         """Refresh the tokens, unless another thread already replaced ``stale_access``."""
         with self._refresh_lock:
             dev = self._store.get_device()
-            if dev is None:
+            if dev is None or not dev.refresh_token:  # none, or token undecryptable
                 raise Unenrolled("no device")
             if dev.access_token != stale_access:
                 return
@@ -200,7 +200,7 @@ class ApiClient:
 
     def _call(self, method: str, path: str, json: dict | None = None, ok_404: bool = False):
         dev = self._store.get_device()
-        if dev is None:
+        if dev is None or not dev.access_token:  # none, or token undecryptable
             raise Unenrolled("no device")
         r = self._send(method, path, json, dev.access_token)
         if r.status_code == 401 and _error_code(r) == "TOKEN_EXPIRED":
@@ -235,7 +235,7 @@ class ApiClient:
         like any other call.
         """
         dev = self._store.get_device()
-        if dev is None:
+        if dev is None or not dev.access_token:  # none, or token undecryptable
             raise Unenrolled("no device")
         expiring = dev.access_expires_at - REFRESH_MARGIN <= datetime.now(timezone.utc)
         if expiring or (rejected is not None and rejected == dev.access_token):

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 FETCH_TIMEOUT_SEC = 5.0
 
 PIN_MISSING_MSG = "device has no pinned certificate; re-enroll with --cert-sha256"
+PIN_UNREADABLE_MSG = "pinned certificate missing or unreadable; re-enroll with --cert-sha256"
 
 
 class PinMissing(Exception):

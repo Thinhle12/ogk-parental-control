@@ -209,3 +209,82 @@ def test_create_app_fails_clearly_on_unreadable_data_key(settings, tmp_path):
     with pytest.raises(KeyUnreadable, match="data encryption key"):
         create_app(s)
     assert path.read_text() == "garbage-not-a-key"
+
+
+def _seed_encrypted_child(settings):
+    app = create_app(settings)
+    try:
+        with app.state.SessionLocal() as s:
+            p = Parent(email="seed@example.com", password_hash="x")
+            s.add(p)
+            s.flush()
+            s.add(Child(parent_id=p.id, name="Seed Kid", birth_year=2015))
+            s.commit()
+    finally:
+        app.state.engine.dispose()
+
+
+@pytest.mark.parametrize("column", [
+    ("children", "name"), ("children", "birth_year"),
+    ("child_requests", "message"), ("child_requests", "response_message"),
+    ("audit_logs", "old_value_json"), ("audit_logs", "new_value_json"),
+])
+def test_create_app_refuses_new_data_key_when_db_holds_encrypted_data(settings, tmp_path, column):
+    """I2(a): a lost key file must never be silently replaced while enc:v1: rows exist."""
+    from app.security.keyfile import KeyUnreadable
+
+    create_app(settings).state.engine.dispose()  # schema only
+    table, col = column
+    conn = sqlite3.connect(_db_path(settings))
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        if table == "children":
+            conn.execute(f"INSERT INTO children (id, parent_id, name, birth_year, created_at)"
+                         f" VALUES (1, 1, 'x', 2015, '2026-12-07')")
+            conn.execute(f"UPDATE children SET {col}='enc:v1:AAAA'")
+        else:
+            cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")
+                    if r[3] and r[4] is None and r[1] != "id"]
+            names = ["id", *cols] + ([col] if col not in cols else [])
+            values = [1] + ["2026-12-07" if "_at" in c else ("enc:v1:AAAA" if c == col else "x")
+                            for c in names[1:]]
+            conn.execute(f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+                         values)
+        conn.commit()
+    finally:
+        conn.close()
+    key_path = tmp_path / "lost" / "data_key.b64"
+    s = settings.model_copy(update={"data_key_b64": None, "data_key_file": str(key_path)})
+    with pytest.raises(KeyUnreadable, match="data key missing but database holds encrypted data"):
+        create_app(s)
+    assert not key_path.exists()
+    _db_path(settings).unlink()  # engine disposed: no open handle keeps the file locked
+
+
+def test_create_app_refuses_new_data_key_after_real_use(settings, tmp_path):
+    from app.security.keyfile import KeyUnreadable
+
+    _seed_encrypted_child(settings)
+    key_path = tmp_path / "data_key.b64"
+    s = settings.model_copy(update={"data_key_b64": None, "data_key_file": str(key_path)})
+    with pytest.raises(KeyUnreadable, match="restore the key file or set OGK_DATA_KEY_B64"):
+        create_app(s)
+    assert not key_path.exists()
+
+
+def test_create_app_generates_data_key_for_empty_or_plaintext_db(settings, tmp_path):
+    key_path = tmp_path / "data_key.b64"
+    s = settings.model_copy(update={"data_key_b64": None, "data_key_file": str(key_path)})
+    create_app(s).state.engine.dispose()  # empty DB: a new key is fine
+    assert key_path.exists()
+    key_path.unlink()
+    conn = sqlite3.connect(_db_path(settings))
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("INSERT INTO children (id, parent_id, name, birth_year, created_at)"
+                     " VALUES (1, 1, 'Legacy Kid', 2014, '2026-12-07')")
+        conn.commit()
+    finally:
+        conn.close()
+    create_app(s).state.engine.dispose()  # legacy plaintext DB: a new key is fine
+    assert key_path.exists()

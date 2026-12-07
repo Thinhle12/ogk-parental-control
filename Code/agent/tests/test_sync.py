@@ -220,7 +220,7 @@ def test_apply_crash_does_not_skip_rest(syncer, store, api, tclock, monkeypatch)
 
     monkeypatch.setattr(sync_mod, "apply_command", boom)
     assert syncer.run_once().ok
-    assert acks == [1, 2]
+    assert acks == [2]  # M4: the crashed command is not acked (redelivered), the rest go on
     assert store.get_usage(tclock.local_now().date()).bonus_sec == 120
 
 
@@ -306,3 +306,85 @@ def test_process_command_two_threads_same_id_applied_once(store, enrolled, tcloc
     assert sorted(results) == [False] * 7 + [True]
     assert store.get_usage(tclock.local_now().date()).bonus_sec == 300
     assert [e.subject for e in store.peek_events()] == ["extend:5"]
+
+
+def test_failed_apply_not_acked_then_redelivery_applies(syncer, store, api, tclock, monkeypatch):
+    """M4: apply raising un-marks the command and skips the ack; the next heartbeat applies it."""
+    import ogk_agent.net.sync as sync_mod
+    from ogk_agent.net.client import HeartbeatResult
+
+    cmds = [PendingCommand(41, "extend_minutes", {"minutes": 3}),
+            PendingCommand(42, "extend_minutes", {"minutes": 1})]
+    monkeypatch.setattr(api, "heartbeat", lambda v, u, s: HeartbeatResult(False, cmds))
+    acked = []
+    monkeypatch.setattr(api, "ack", lambda cid: acked.append(cid))
+    real = sync_mod.apply_command
+    fail = {41}
+
+    def flaky(st, c, now):
+        if c.id in fail:
+            fail.discard(c.id)
+            raise RuntimeError("disk full")
+        return real(st, c, now)
+
+    monkeypatch.setattr(sync_mod, "apply_command", flaky)
+    syncer.run_once()
+    assert acked == [42]  # 41 failed: not acked, so the server redelivers it
+    assert not store.command_applied("41")
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 60
+    syncer.run_once()  # redelivery (both again: 42 is a duplicate, acked, not re-applied)
+    assert acked == [42, 41, 42]
+    assert store.command_applied("41")
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 240
+
+
+def test_process_command_raises_when_apply_fails(store, enrolled, tclock, monkeypatch):
+    import ogk_agent.net.sync as sync_mod
+
+    def boom(st, c, now):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(sync_mod, "apply_command", boom)
+    cmd = PendingCommand(43, "lock_now", {})
+    with pytest.raises(RuntimeError):
+        process_command(store, tclock, cmd)
+    assert not store.command_applied("43")
+
+
+def test_process_command_race_with_failing_apply_never_loses_command(store, enrolled, tclock, monkeypatch):
+    """M4: while one thread's apply is failing, a racing duplicate must not report 'already
+    applied' (it would be acked and lost); it waits, then applies the command itself."""
+    import ogk_agent.net.sync as sync_mod
+    real = sync_mod.apply_command
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def slow_fail_once(st, c, now):
+        calls.append(c.id)
+        if len(calls) == 1:
+            entered.set()
+            release.wait(5)
+            raise RuntimeError("disk full")
+        return real(st, c, now)
+
+    monkeypatch.setattr(sync_mod, "apply_command", slow_fail_once)
+    cmd = PendingCommand(44, "extend_minutes", {"minutes": 2})
+    results = []
+
+    def deliver():
+        try:
+            results.append(process_command(store, tclock, cmd))
+        except RuntimeError:
+            results.append("raised")
+
+    a = threading.Thread(target=deliver)
+    a.start()
+    assert entered.wait(5)
+    b = threading.Thread(target=deliver)
+    b.start()
+    b.join(0.2)
+    release.set()
+    a.join(5)
+    b.join(5)
+    assert results == ["raised", True]
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 120

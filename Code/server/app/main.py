@@ -55,7 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     Base.metadata.create_all(app.state.engine)
     try:
         app.state.private_key = load_private_key(settings)
-        fieldcrypt.set_key(fieldcrypt.load_data_key(settings))
+        fieldcrypt.set_key(fieldcrypt.load_data_key(settings, app.state.engine))
     except BaseException:
         app.state.engine.dispose()  # refuse to start without leaking the pool
         raise

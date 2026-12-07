@@ -152,6 +152,27 @@ def test_ack_message_marks_command_acked(client, parent_client, enrolled_device,
         assert client.app.state.hub.is_connected(device_id)
 
 
+def test_ack_of_live_pushed_command_sets_delivered_at(client, parent_client, enrolled_device, db):
+    """M5: a command pushed live (never marked delivered) gets delivered_at when its ack arrives."""
+    device_id, access, _ = enrolled_device
+
+    def acked() -> bool:
+        db.expire_all()
+        return db.get(Command, cid).acked_at is not None
+
+    with connect(client, access) as ws:
+        wait_connected(client, device_id)
+        cid = post_lock(parent_client, device_id)
+        assert ws.receive_json()["id"] == cid
+        db.expire_all()
+        assert db.get(Command, cid).delivered_at is None  # live push does not mark it
+        ws.send_json({"v": 1, "type": "ack", "id": cid})
+        assert wait_until(acked)
+    db.expire_all()
+    c = db.get(Command, cid)
+    assert c.delivered_at is not None and c.delivered_at <= c.acked_at
+
+
 def test_ack_of_other_devices_command_is_ignored(client, parent_client, enrolled_device, db):
     device_id, access, _ = enrolled_device
     cid_other = parent_client.post("/children", json={"name": "Bo", "birth_year": 2016}).json()["id"]

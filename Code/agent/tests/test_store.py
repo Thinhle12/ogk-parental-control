@@ -249,7 +249,9 @@ def test_reencrypt_is_atomic_and_idempotent(tmp_path, monkeypatch):
     assert _raw_tokens(p) == first  # idempotent: no re-wrap
 
 
-def test_undecryptable_token_raises_clear_error(tmp_path):
+def test_undecryptable_token_reads_as_unenrolled_and_logs_once(tmp_path, caplog):
+    """M3: a DB copied from another machine must not crash-loop the service."""
+    import logging
     import sqlite3
     from ogk_shared import dpapi
     p = tmp_path / "agent.db"
@@ -259,5 +261,17 @@ def test_undecryptable_token_raises_clear_error(tmp_path):
     c.execute("UPDATE device SET access_token=?", (dpapi.to_text(b"not-a-valid-blob"),))
     c.commit()
     c.close()
-    with pytest.raises(dpapi.DpapiError):
-        Store(p).get_device()
+    caplog.set_level(logging.ERROR)
+    st = Store(p)
+    d1 = st.get_device()
+    d2 = st.get_device()
+    for d in (d1, d2):
+        assert d.state == "unenrolled"
+        assert d.access_token == "" and d.refresh_token == ""
+        assert d.device_id == _device().device_id and d.windows_user == _device().windows_user
+    errs = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errs) == 1
+    assert "stored device token cannot be decrypted; re-enroll this device" in errs[0].getMessage()
+    assert "REFRESH-SECRET-456" not in caplog.text and "not-a-valid-blob" not in caplog.text
+    # the stored row is left untouched (re-enroll replaces it)
+    assert _raw_tokens(p)[0] == dpapi.to_text(b"not-a-valid-blob")

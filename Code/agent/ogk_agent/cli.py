@@ -374,6 +374,8 @@ def _cmd_status(args) -> int:
     policy = store.get_policy()
     usage = store.get_usage(datetime.now(LOCAL_TZ).date())
     print(f"device state: {dev.state}")
+    if dev.state == "unenrolled":
+        print("hint: re-enroll this device (ogk-agent enroll ...)")
     print(f"device_id: {dev.device_id}  child_id: {dev.child_id}")
     print(f"windows_user: {dev.windows_user}")
     print(f"server_url: {dev.server_url}")

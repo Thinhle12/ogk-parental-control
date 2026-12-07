@@ -22,8 +22,8 @@ Chạy ngày 2026-12-07 trên máy dev (Windows, Python 3.13):
 
 | Bộ test | Lệnh | Kết quả |
 |---|---|---|
-| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **332 passed (78.5 s)** |
-| Server và shared | `cd Code\server; .venv\Scripts\python -m pytest tests ..\shared\tests -q` | **294 passed, 1 skipped (116.8 s)** |
+| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **341 passed (68.9 s)** |
+| Server và shared | `cd Code\server; .venv\Scripts\python -m pytest tests ..\shared\tests -q` | **307 passed, 1 skipped (78.4 s)** |
 
 Bộ Agent có `tests\test_e2e_realtime.py` (6 test, khoảng 10 giây): chạy `uvicorn` thật có TLS trên `127.0.0.1` với chứng chỉ tự ký (SAN `localhost`, `127.0.0.1`), `enroll --cert-sha256` thật, `RealtimeClient` thật. Độ trễ đo được từ lúc gọi `POST /commands` tới lúc store của Agent đổi trạng thái (5 lần chạy liên tiếp): `lock_now` **0,029–0,039 s**, `extend_minutes` **0,035–0,042 s**, lệnh tạo lúc offline tới sau khi kết nối lại **0,025–0,089 s**; ngưỡng yêu cầu là 5 s. Hai test khác chứng minh: sai `--cert-sha256` thì server không nhận yêu cầu nào; đổi sang server khác chứng chỉ trên cùng cổng thì Agent không gửi yêu cầu HTTP hay bắt tay WebSocket nào tới server mới. Test cuối khẳng định file `agent.db` không chứa token gốc.
 
@@ -69,7 +69,7 @@ Chuẩn bị thêm: server chạy bằng chứng chỉ có SAN chứa đúng tê
 | KT-15 | Lệnh `lock_now` tới máy thật dưới 5 giây | 1. Trẻ đang dùng máy, còn quota. 2. Phụ huynh gửi `lock_now` từ server, đồng thời bấm đồng hồ. 3. Dừng đồng hồ khi màn hình khóa hiện. Lặp 3 lần (mỗi lần `unlock` trước). | Màn hình khóa hiện **dưới 5 giây** sau khi gửi lệnh, cả 3 lần; lý do là phụ huynh khóa. Log dịch vụ có dòng `realtime: applied command id=... type=lock_now`. | | |
 | KT-16 | Lệnh cộng giờ (`extend_minutes`) tới máy thật dưới 5 giây | 1. Ghi số phút còn lại (`ogk-agent.exe status` hoặc khay). 2. Phụ huynh gửi `extend_minutes` 10 phút, bấm đồng hồ. 3. Theo dõi số phút còn lại. | Số phút còn lại tăng đúng 10 **trong vòng 5 giây**; gửi lại cùng lệnh (cùng id qua heartbeat) không cộng thêm. | | |
 | KT-17 | Đổi chứng chỉ server thì Agent từ chối kết nối | 1. Dừng server, sinh chứng chỉ tự ký mới (cùng tên máy), chạy lại server với chứng chỉ mới. 2. Chờ 2 phút. 3. Phụ huynh gửi `lock_now`. 4. Mở `%ProgramData%\OGK\logs\agent.log` (Administrator). | Máy **không** bị khóa; log có `server certificate does not match the pinned certificate`; server không thấy heartbeat mới của thiết bị (`last_seen_at` không đổi). Agent vẫn cưỡng chế chính sách đã lưu. Chạy lại `enroll` với mã ghép đôi mới và `--cert-sha256` mới thì kết nối lại. | | |
-| KT-18 | Token trong `agent.db` không đọc được | 1. Bằng Administrator, chép `%ProgramData%\OGK\db\agent.db` ra thư mục tạm. 2. Mở bằng DB Browser for SQLite (hoặc `sqlite3`), xem bảng `device` cột `access_token`, `refresh_token`. 3. Chạy `strings agent.db` (hoặc tìm chuỗi trong trình soạn thảo hex). 4. Chép file sang một máy khác và thử đọc lại token bằng Agent. | Hai cột chỉ chứa chuỗi bắt đầu bằng `dpapi:v1:`, không thấy token gốc ở bước 2 và 3. Ở máy khác, Agent báo lỗi giải mã và yêu cầu `enroll` lại. | | |
+| KT-18 | Token trong `agent.db` không đọc được | 1. Bằng Administrator, chép `%ProgramData%\OGK\db\agent.db` ra thư mục tạm. 2. Mở bằng DB Browser for SQLite (hoặc `sqlite3`), xem bảng `device` cột `access_token`, `refresh_token`. 3. Chạy `strings agent.db` (hoặc tìm chuỗi trong trình soạn thảo hex). 4. Chép file sang một máy khác và thử đọc lại token bằng Agent. | Hai cột chỉ chứa chuỗi bắt đầu bằng `dpapi:v1:`, không thấy token gốc ở bước 2 và 3. Ở máy khác, Agent không crash: log một lần ERROR `stored device token cannot be decrypted; re-enroll this device`, `ogk-agent status` in `device state: unenrolled` và gợi ý `enroll` lại. | | |
 
 ## 5. Ảnh minh họa
 
