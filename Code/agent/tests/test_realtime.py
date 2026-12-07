@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from conftest import FakeClock
-from test_pinning import make_cert
+from certs import make_cert
 from websockets.sync.server import serve
 
 from ogk_agent.core.clock import TrustedClock

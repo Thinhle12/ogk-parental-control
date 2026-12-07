@@ -335,11 +335,15 @@ def _claim_and_save(args, http_factory, ca: str | None) -> int:
     if args.server_pubkey is not None and args.server_pubkey != res.server_public_key:
         _err("server public key does not match --server-pubkey; nothing saved")
         return 3
-    Store(paths.DB_PATH).save_device(Device(
-        args.server, ca, res.device_id, res.child_id, res.access_token, res.refresh_token,
-        res.access_expires_at, res.server_public_key, datetime.now(timezone.utc), "enrolled",
-        args.windows_user,
-    ))
+    store = Store(paths.DB_PATH)
+    try:
+        store.save_device(Device(
+            args.server, ca, res.device_id, res.child_id, res.access_token, res.refresh_token,
+            res.access_expires_at, res.server_public_key, datetime.now(timezone.utc), "enrolled",
+            args.windows_user,
+        ))
+    finally:
+        store.close()
     print(f"enrolled: device_id={res.device_id} child_id={res.child_id}")
     return 0
 

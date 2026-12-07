@@ -1,6 +1,6 @@
-# Báo cáo kiểm thử CV20: Agent lõi (F1)
+# Báo cáo kiểm thử CV20: Agent lõi (F1) và kênh lệnh khẩn, bảo mật (sub-project 3)
 
-Ngày lập mẫu: 2026-12-07. Nhánh: `feat/agent-core`. Các cột "Thực tế" và "Đạt/Không" để người chạy thử điền trên máy Windows thật hoặc máy ảo.
+Ngày lập mẫu: 2026-12-07. Nhánh: `feat/agent-core`; cập nhật cho sub-project 3 trên nhánh `feat/realtime-security`. Các cột "Thực tế" và "Đạt/Không" để người chạy thử điền trên máy Windows thật hoặc máy ảo.
 
 ## 1. Môi trường
 
@@ -22,8 +22,10 @@ Chạy ngày 2026-12-07 trên máy dev (Windows, Python 3.13):
 
 | Bộ test | Lệnh | Kết quả |
 |---|---|---|
-| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **246 passed** (16.1 s) |
-| Server và shared | `cd Code\server; .venv\Scripts\python -m pytest tests ..\shared\tests -q` | **232 passed** (45.5 s) |
+| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **332 passed (78.5 s)** |
+| Server và shared | `cd Code\server; .venv\Scripts\python -m pytest tests ..\shared\tests -q` | **294 passed, 1 skipped (116.8 s)** |
+
+Bộ Agent có `tests\test_e2e_realtime.py` (6 test, khoảng 10 giây): chạy `uvicorn` thật có TLS trên `127.0.0.1` với chứng chỉ tự ký (SAN `localhost`, `127.0.0.1`), `enroll --cert-sha256` thật, `RealtimeClient` thật. Độ trễ đo được từ lúc gọi `POST /commands` tới lúc store của Agent đổi trạng thái (5 lần chạy liên tiếp): `lock_now` **0,029–0,039 s**, `extend_minutes` **0,035–0,042 s**, lệnh tạo lúc offline tới sau khi kết nối lại **0,025–0,089 s**; ngưỡng yêu cầu là 5 s. Hai test khác chứng minh: sai `--cert-sha256` thì server không nhận yêu cầu nào; đổi sang server khác chứng chỉ trên cùng cổng thì Agent không gửi yêu cầu HTTP hay bắt tay WebSocket nào tới server mới. Test cuối khẳng định file `agent.db` không chứa token gốc.
 
 Đóng gói: `packaging\build.ps1` tạo `dist\ogk-agent\ogk-agent.exe` và `ogk-helper.exe`. `ogk-agent.exe --help` in danh sách lệnh con; `ogk-helper.exe --dev-demo` tự thoát (mã 0) sau khoảng 32 giây.
 
@@ -58,6 +60,17 @@ Vì còn quota nên một lần khóa theo lịch luôn có đủ cảnh báo 10
 | KT-13 | NT6: không chặn Ctrl+Alt+Del | 1. Khi màn hình khóa đang hiện, bấm Ctrl+Alt+Del. 2. Thử Win+L và chọn "Switch user". | Màn hình bảo mật của Windows hiện bình thường; không bị agent chặn. Cửa sổ cảnh báo không cướp focus khỏi ứng dụng đang gõ. | | |
 | KT-14 | Đăng nhập khi đã hết giờ: khóa ngay, không ân hạn | 1. Đặt quota hôm nay bằng thời gian đã dùng (hoặc đăng nhập trong slot cấm). 2. Khởi động lại máy, đăng nhập tài khoản trẻ. | Màn hình khóa hiện ngay khi helper khởi động xong (trong vòng 5 giây kể từ lúc helper kết nối), **không** có cảnh báo "còn 1 phút" hay đếm ngược ân hạn. Trên server chỉ có một sự kiện `locked` cho lần khóa này. | | |
 
+### 4.1 Ca thủ công của sub-project 3 (kênh lệnh khẩn và bảo mật)
+
+Chuẩn bị thêm: server chạy bằng chứng chỉ có SAN chứa đúng tên máy/IP dùng trong `--server`; Agent đã `enroll` với `--cert-sha256` lấy từ `python -m app.tools.cert_fingerprint cert.pem`; dịch vụ đang chạy và có mạng.
+
+| ID | Tiêu chí | Các bước | Kết quả mong đợi | Thực tế | Đạt/Không |
+|---|---|---|---|---|---|
+| KT-15 | Lệnh `lock_now` tới máy thật dưới 5 giây | 1. Trẻ đang dùng máy, còn quota. 2. Phụ huynh gửi `lock_now` từ server, đồng thời bấm đồng hồ. 3. Dừng đồng hồ khi màn hình khóa hiện. Lặp 3 lần (mỗi lần `unlock` trước). | Màn hình khóa hiện **dưới 5 giây** sau khi gửi lệnh, cả 3 lần; lý do là phụ huynh khóa. Log dịch vụ có dòng `realtime: applied command id=... type=lock_now`. | | |
+| KT-16 | Lệnh cộng giờ (`extend_minutes`) tới máy thật dưới 5 giây | 1. Ghi số phút còn lại (`ogk-agent.exe status` hoặc khay). 2. Phụ huynh gửi `extend_minutes` 10 phút, bấm đồng hồ. 3. Theo dõi số phút còn lại. | Số phút còn lại tăng đúng 10 **trong vòng 5 giây**; gửi lại cùng lệnh (cùng id qua heartbeat) không cộng thêm. | | |
+| KT-17 | Đổi chứng chỉ server thì Agent từ chối kết nối | 1. Dừng server, sinh chứng chỉ tự ký mới (cùng tên máy), chạy lại server với chứng chỉ mới. 2. Chờ 2 phút. 3. Phụ huynh gửi `lock_now`. 4. Mở `%ProgramData%\OGK\logs\agent.log` (Administrator). | Máy **không** bị khóa; log có `server certificate does not match the pinned certificate`; server không thấy heartbeat mới của thiết bị (`last_seen_at` không đổi). Agent vẫn cưỡng chế chính sách đã lưu. Chạy lại `enroll` với mã ghép đôi mới và `--cert-sha256` mới thì kết nối lại. | | |
+| KT-18 | Token trong `agent.db` không đọc được | 1. Bằng Administrator, chép `%ProgramData%\OGK\db\agent.db` ra thư mục tạm. 2. Mở bằng DB Browser for SQLite (hoặc `sqlite3`), xem bảng `device` cột `access_token`, `refresh_token`. 3. Chạy `strings agent.db` (hoặc tìm chuỗi trong trình soạn thảo hex). 4. Chép file sang một máy khác và thử đọc lại token bằng Agent. | Hai cột chỉ chứa chuỗi bắt đầu bằng `dpapi:v1:`, không thấy token gốc ở bước 2 và 3. Ở máy khác, Agent báo lỗi giải mã và yêu cầu `enroll` lại. | | |
+
 ## 5. Ảnh minh họa
 
 Màn hình khóa chạy bằng `ogk-helper.exe --dev-demo`:
@@ -69,8 +82,11 @@ Chèn thêm ảnh của từng ca KT vào thư mục `docs/testing/img/` rồi t
 ## 6. Giới hạn đã biết (không tính là lỗi)
 
 - Quota tính theo từng máy; mỗi máy một tài khoản của trẻ.
-- Lệnh từ xa mất tới 60 giây (WebSocket dưới 5 giây thuộc sub-project 3).
-- Token chỉ được bảo vệ bằng ACL (DPAPI thuộc sub-project 3).
+- Lệnh từ xa tới qua WebSocket dưới 5 giây; khi WebSocket không kết nối được, lệnh vẫn tới qua heartbeat trong tối đa 60 giây.
+- Token mã hóa bằng DPAPI phạm vi máy: chống chép file sang máy khác, không chống tiến trình chạy trên chính máy đó (lớp chặn là ACL).
+- Đổi chứng chỉ server (hết hạn, cấp lại, tên máy không có trong SAN) làm Agent offline cho tới khi `enroll` lại.
+- Token xoay không cắt WebSocket đang mở; socket sống tới khi access token dùng lúc bắt tay hết hạn (tối đa 15 phút).
+- Server chỉ chạy một worker (`ConnectionHub` nằm trong bộ nhớ process).
 - Màn hình khóa là cửa sổ; Administrator có thể dừng dịch vụ.
 - Khởi động lại khi offline rồi chỉnh giờ tiến lên có thể được thêm một ngày quota.
 - Màn hình cắm thêm trong lúc đang khóa không được phủ.
@@ -79,4 +95,4 @@ Chèn thêm ảnh của từng ca KT vào thư mục `docs/testing/img/` rồi t
 
 ## 7. Kết luận
 
-Tổng số ca đạt: ... / 13. Ghi chú và lỗi phát hiện: ........................
+Tổng số ca đạt: ... / 18. Ghi chú và lỗi phát hiện: ........................

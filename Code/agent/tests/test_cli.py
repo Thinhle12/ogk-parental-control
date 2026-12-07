@@ -84,6 +84,19 @@ def test_enroll_saves_device_and_pubkey(server, pairing_code, data_dir, capsys):
     assert dev.access_token not in out and dev.refresh_token not in out
 
 
+def test_enroll_closes_its_database_connection(server, pairing_code, data_dir, monkeypatch):
+    closed = []
+
+    class RecordingStore(cli.Store):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    monkeypatch.setattr(cli, "Store", RecordingStore)
+    assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
+    assert closed  # not left to the garbage collector (ResourceWarning: unclosed database)
+
+
 def test_enroll_rejects_pubkey_mismatch(server, pairing_code, data_dir):
     rc = cli.main(_enroll_argv(pairing_code, "--server-pubkey", "AAAA"),
                   http_factory=_factory(server))
