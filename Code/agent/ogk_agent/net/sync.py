@@ -1,0 +1,145 @@
+"""Periodic sync: heartbeat, policy pinning, idempotent commands, batched event upload."""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+
+from ogk_shared.enums import EventType
+
+from ogk_agent.core.clock import TrustedClock
+from ogk_agent.core.usage import EventDraft
+from ogk_agent.net.client import (
+    ApiClient, BatchRejected, DeviceRevoked, NetworkError, PendingCommand, Unenrolled,
+)
+from ogk_agent.net.policy_verify import PolicyRejected, verify_and_parse
+from ogk_agent.store.repo import Store, StoredPolicy
+
+log = logging.getLogger(__name__)
+
+BATCH = 500
+
+
+@dataclass
+class SyncOutcome:
+    ok: bool = False
+    policy_updated: bool = False
+    events_sent: int = 0
+    revoked: bool = False
+    unenrolled: bool = False
+
+
+def apply_command(store: Store, cmd: PendingCommand, local_now: datetime) -> list[EventDraft]:
+    today = local_now.date()
+    if cmd.type == "lock_now":
+        store.set_state("remote_lock", "1")
+        store.set_override(today, None)
+        return [EventDraft(EventType.locked, local_now, "remote")]
+    if cmd.type == "unlock":
+        store.set_state("remote_lock", "0")
+        until = datetime.combine(today + timedelta(days=1), time(0), tzinfo=local_now.tzinfo)
+        store.set_override(today, until)
+        return [EventDraft(EventType.override_granted, local_now, "unlock")]
+    if cmd.type == "extend_minutes":
+        minutes = int(cmd.payload["minutes"])
+        store.add_bonus(today, minutes * 60)
+        return [EventDraft(EventType.override_granted, local_now, f"extend:{minutes}")]
+    if cmd.type == "erase_cache":
+        store.erase_cache()
+        return []
+    log.warning("unknown command type %r (id %s) ignored", cmd.type, cmd.id)
+    return []
+
+
+class Syncer:
+    def __init__(self, api: ApiClient, store: Store, tclock: TrustedClock, status_fn: Callable[[], str]):
+        self._api = api
+        self._store = store
+        self._tclock = tclock
+        self._status_fn = status_fn
+
+    def run_once(self) -> SyncOutcome:
+        out = SyncOutcome()
+        try:
+            self._run(out)
+        except NetworkError:
+            out.ok = False
+        except DeviceRevoked:
+            self._store.set_device_state("revoked")
+            out.ok, out.revoked = False, True
+        except Unenrolled:
+            self._store.set_device_state("unenrolled")
+            out.ok, out.unenrolled = False, True
+        return out
+
+    def _run(self, out: SyncOutcome) -> None:
+        store, api, tclock = self._store, self._api, self._tclock
+        pending_status = store.get_state("last_status", "") or ""
+        policy = store.get_policy()
+        used = int(store.get_usage(tclock.local_now().date()).used_sec)
+        status = pending_status or self._status_fn()
+        hb = api.heartbeat(policy.version if policy else None, used, status)
+        if pending_status:
+            store.set_state("last_status", "")
+        if api.last_server_time is not None:
+            tclock.sync(api.last_server_time)
+        store.set_state("last_successful_sync_at", tclock.now().isoformat())
+
+        if hb.policy_changed or policy is None:
+            out.policy_updated = self._fetch_policy(policy)
+
+        self._process_commands(hb.commands)
+        out.events_sent = self._upload()
+        out.ok = True
+
+    def _fetch_policy(self, current: StoredPolicy | None) -> bool:
+        env = self._api.get_policy()
+        if env is None:
+            return False
+        dev = self._store.get_device()
+        try:
+            verify_and_parse(env, dev.server_pubkey_b64, current.version if current else None)
+        except PolicyRejected as e:
+            log.warning("policy v%s rejected: %s", env.version, e.reason)
+            self._store.set_state("last_status", "policy_rejected")
+            return False
+        if current is not None and env.version == current.version:
+            return False
+        self._store.save_policy(StoredPolicy(env.policy_id, env.version, env.rules_json, env.signature))
+        return True
+
+    def _process_commands(self, commands: list[PendingCommand]) -> None:
+        store = self._store
+        for cmd in commands:
+            if store.mark_command_applied(str(cmd.id)):
+                now = self._tclock.local_now()
+                drafts = apply_command(store, cmd, now)
+                pol = store.get_policy()
+                dev = store.get_device()
+                for d in drafts:
+                    store.enqueue(d, dev.device_id, pol.policy_id if pol else None)
+            self._api.ack(cmd.id)
+
+    def _upload(self) -> int:
+        store = self._store
+        store.trim_queue(self._tclock.now())
+        sent = 0
+        while True:
+            batch = store.peek_events(BATCH)
+            if not batch:
+                return sent
+            sent += self._send(batch)
+
+    def _send(self, batch) -> int:
+        try:
+            self._api.post_events([e.to_api() for e in batch])
+        except BatchRejected:
+            if len(batch) == 1:
+                log.warning("dropping rejected event type=%s seq=%s", batch[0].type.value, batch[0].seq)
+                self._store.delete_events([batch[0].seq])
+                return 0
+            mid = len(batch) // 2
+            return self._send(batch[:mid]) + self._send(batch[mid:])
+        self._store.delete_events([e.seq for e in batch])
+        return len(batch)

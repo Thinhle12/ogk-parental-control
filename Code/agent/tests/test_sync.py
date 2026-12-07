@@ -1,0 +1,215 @@
+from datetime import date, datetime, time, timedelta, timezone
+
+import pytest
+from app import clock as server_clock
+from conftest import FakeClock
+
+from ogk_agent.core.clock import LOCAL_TZ, TrustedClock
+from ogk_agent.core.usage import EventDraft
+from ogk_agent.net.client import ApiClient, NetworkError, PendingCommand, claim
+from ogk_agent.net.sync import Syncer, apply_command
+from ogk_agent.store.repo import Device, Store
+from ogk_shared.enums import EventType
+from server_fixtures import default_rules
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(tmp_path / "agent.db")
+
+
+@pytest.fixture
+def enrolled(server, parent, store):
+    res = claim(server, parent.new_pairing_code(), "fp-1", "PC")
+    store.save_device(Device(
+        "https://testserver", None, res.device_id, res.child_id, res.access_token, res.refresh_token,
+        res.access_expires_at, res.server_public_key, datetime.now(timezone.utc), "active", "kid",
+    ))
+    return res
+
+
+@pytest.fixture
+def tclock():
+    return TrustedClock(FakeClock(datetime.now(timezone.utc)), "boot", None)
+
+
+@pytest.fixture
+def api(server, enrolled, store):
+    return ApiClient(server, store)
+
+
+@pytest.fixture
+def syncer(api, store, tclock):
+    return Syncer(api, store, tclock, lambda: "ok")
+
+
+def _draft(subject, tclock):
+    return EventDraft(EventType.locked, tclock.now(), subject)
+
+
+def test_first_sync_downloads_and_pins_policy(syncer, store, post_policy, tclock, api):
+    api.last_server_time = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    post_policy(default_rules())
+    out = syncer.run_once()
+    assert out.ok and out.policy_updated
+    assert store.get_policy().version == 1
+    assert store.get_state("last_successful_sync_at")
+    assert tclock.has_server_sync and tclock.now().year == 2030
+    assert syncer.run_once().policy_updated is False
+
+
+def test_no_policy_on_server_is_ok(syncer, store):
+    out = syncer.run_once()
+    assert out.ok and not out.policy_updated and store.get_policy() is None
+
+
+def test_tampered_policy_kept_old(server, syncer, store, post_policy, api):
+    post_policy(default_rules())
+    syncer.run_once()
+    post_policy(default_rules(safe_search_enforced=False))
+    from app.models.policy import Policy
+
+    with server.app.state.SessionLocal() as db:
+        p = db.query(Policy).filter_by(version=2).one()
+        p.signature = "00" * 64
+        db.commit()
+    seen = []
+    real = api.heartbeat
+    api.heartbeat = lambda v, u, s: (seen.append(s), real(v, u, s))[1]
+    out = syncer.run_once()
+    assert out.ok and not out.policy_updated
+    assert store.get_policy().version == 1
+    assert store.get_state("last_status") == "policy_rejected"
+    syncer.run_once()
+    assert seen[1] == "policy_rejected"
+
+
+def test_last_status_cleared_after_sent(syncer, store, api):
+    store.set_state("last_status", "policy_rejected")
+    seen = []
+    real = api.heartbeat
+    api.heartbeat = lambda v, u, s: (seen.append(s), real(v, u, s))[1]
+    syncer.run_once()
+    syncer.run_once()
+    assert seen == ["policy_rejected", "ok"]
+    assert store.get_state("last_status") == ""
+
+
+def test_lock_now_and_extend_applied(syncer, store, parent, enrolled, tclock):
+    parent.command(enrolled.device_id, "extend_minutes", {"minutes": 15})
+    parent.command(enrolled.device_id, "lock_now")
+    assert syncer.run_once().ok
+    assert store.get_state("remote_lock") == "1"
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 900
+    assert store.peek_events() == []
+
+
+def test_apply_command_events(store, tclock):
+    now = tclock.local_now()
+    evs = apply_command(store, PendingCommand(1, "extend_minutes", {"minutes": 15}), now)
+    assert [(e.type, e.subject) for e in evs] == [(EventType.override_granted, "extend:15")]
+    evs = apply_command(store, PendingCommand(2, "lock_now", {}), now)
+    assert [(e.type, e.subject) for e in evs] == [(EventType.locked, "remote")]
+    assert apply_command(store, PendingCommand(3, "erase_cache", {}), now) == []
+    assert apply_command(store, PendingCommand(4, "weird", {}), now) == []
+
+
+def test_unlock_sets_override_until_midnight(store, tclock):
+    now = tclock.local_now()
+    store.set_state("remote_lock", "1")
+    evs = apply_command(store, PendingCommand(1, "unlock", {}), now)
+    assert [(e.type, e.subject) for e in evs] == [(EventType.override_granted, "unlock")]
+    assert store.get_state("remote_lock") == "0"
+    until = store.get_usage(now.date()).override_until
+    assert until == datetime.combine(now.date() + timedelta(days=1), time(0), tzinfo=LOCAL_TZ)
+
+
+def test_lock_now_clears_override(store, tclock):
+    now = tclock.local_now()
+    apply_command(store, PendingCommand(1, "unlock", {}), now)
+    apply_command(store, PendingCommand(2, "lock_now", {}), now)
+    assert store.get_usage(now.date()).override_until is None
+
+
+def test_duplicate_command_applied_once(syncer, store, api, tclock, monkeypatch):
+    cmd = PendingCommand(7, "extend_minutes", {"minutes": 10})
+    acks = []
+    from ogk_agent.net.client import HeartbeatResult
+
+    monkeypatch.setattr(api, "heartbeat", lambda v, u, s: HeartbeatResult(False, [cmd]))
+    monkeypatch.setattr(api, "ack", lambda cid: acks.append(cid))
+    syncer.run_once()
+    syncer.run_once()
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 600
+    assert acks == [7, 7]
+
+
+def test_ack_network_error_stops(syncer, store, api, tclock, monkeypatch):
+    from ogk_agent.net.client import HeartbeatResult
+
+    cmds = [PendingCommand(1, "extend_minutes", {"minutes": 1}), PendingCommand(2, "extend_minutes", {"minutes": 1})]
+    monkeypatch.setattr(api, "heartbeat", lambda v, u, s: HeartbeatResult(False, cmds))
+
+    def bad(cid):
+        raise NetworkError("x")
+
+    monkeypatch.setattr(api, "ack", bad)
+    out = syncer.run_once()
+    assert not out.ok
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 60
+
+
+def test_erase_data_flow(syncer, store, parent, enrolled, tclock):
+    d = tclock.local_now().date()
+    store.add_used(d, 100)
+    store.enqueue(_draft("quota", tclock), enrolled.device_id, None)
+    r = parent.client.post(f"/children/{parent.child_id}/erase-data")
+    assert r.status_code < 300
+    syncer.run_once()
+    assert store.peek_events() == []
+    assert store.get_usage(d).used_sec == 100
+
+
+def test_events_uploaded_and_deleted(syncer, store, enrolled, tclock):
+    for s in ("quota", "schedule"):
+        store.enqueue(_draft(s, tclock), enrolled.device_id, None)
+    out = syncer.run_once()
+    assert out.ok and out.events_sent == 2
+    assert store.peek_events() == []
+
+
+def test_bad_event_isolated_by_bisect(syncer, store, enrolled, tclock):
+    for s in ("quota", "schedule", "a/b", "remote", "offline"):
+        store.enqueue(_draft(s, tclock), enrolled.device_id, None)
+    out = syncer.run_once()
+    assert out.ok and out.events_sent == 4
+    assert store.peek_events() == []
+
+
+def test_network_down_keeps_queue(syncer, store, enrolled, tclock, api, monkeypatch):
+    store.enqueue(_draft("quota", tclock), enrolled.device_id, None)
+
+    def down(*a):
+        raise NetworkError("down")
+
+    monkeypatch.setattr(api, "post_events", down)
+    out = syncer.run_once()
+    assert not out.ok
+    assert len(store.peek_events()) == 1
+    monkeypatch.setattr(api, "heartbeat", down)
+    assert not syncer.run_once().ok
+
+
+def test_revoked_sets_state(syncer, store, parent, enrolled):
+    parent.revoke(enrolled.device_id)
+    out = syncer.run_once()
+    assert out.revoked and not out.ok
+    assert store.get_device().state == "revoked"
+
+
+def test_unenrolled_sets_state(syncer, store, enrolled, monkeypatch):
+    real = server_clock.utcnow
+    monkeypatch.setattr(server_clock, "utcnow", lambda: real() + timedelta(days=31))
+    out = syncer.run_once()
+    assert out.unenrolled and not out.ok
+    assert store.get_device().state == "unenrolled"
