@@ -11,3 +11,7 @@ venv/
 .superpowers/
 .worktrees/
 Code/server/data/
+
+Code/agent/.venv/
+Code/agent/build/
+Code/agent/dist/
