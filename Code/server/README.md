@@ -73,7 +73,7 @@ Vai trò: **parent** (cookie phiên + CSRF khi ghi), **device** (Bearer token c�
 | `GET /children/{child_id}/devices` | parent | Danh sách thiết bị của trẻ (id, name, enrolled_at, last_seen_at, revoked_at) |
 | `POST /children/{child_id}/erase-data` | parent | Xoá dữ liệu sự kiện của trẻ |
 | `POST /enroll/pairing-codes` | parent | Tạo mã ghép (có thể kèm `child_id`) |
-| `POST /enroll/claim` | public | Thiết bị đổi mã ghép lấy token (không kèm `child_id` thì cần `child_name` + `birth_year`) |
+| `POST /enroll/claim` | public | Thiết bị đổi mã ghép lấy token (không kèm `child_id` thì cần `child_name` + `birth_year`). Response có thêm `server_public_key` (base64 của 32 byte raw Ed25519) để agent ghim (pin) khoá kiểm tra chữ ký chính sách |
 | `POST /enroll/refresh` | public (refresh token) | Xoay refresh token |
 | `POST /devices/{device_id}/revoke` | parent | Thu hồi thiết bị |
 | `POST /policy` | parent | Tạo phiên bản chính sách mới (đã ký) |

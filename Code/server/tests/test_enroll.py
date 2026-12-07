@@ -239,3 +239,11 @@ def test_response_datetimes_are_explicit_utc(parent_client, enrolled_device, chi
     assert audit["items"][0]["created_at"].endswith("Z")
     summary = parent_client.get(f"/reports/summary?child_id={child}").json()
     assert all(r["created_at"].endswith("Z") for r in summary["recent_requests"]) and summary["recent_requests"]
+
+
+def test_claim_returns_server_public_key(parent_client, client, child):
+    from app.security.signing import public_key_b64
+
+    r = _claim(client, _code(parent_client, child))
+    assert r.status_code == 201
+    assert r.json()["server_public_key"] == public_key_b64(client.app.state.private_key)
