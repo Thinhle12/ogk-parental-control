@@ -46,6 +46,10 @@ class DomainRule(BaseModel):
 
 
 class PolicyRules(BaseModel):
+    """Quy ước weekly_schedule: weekly_schedule[d][slot], d=0 là Thứ Hai (d=6 Chủ Nhật);
+    slot = hour*2 + (1 nếu minute >= 30 else 0); True = được dùng;
+    giờ theo múi Asia/Ho_Chi_Minh."""
+
     daily_quota: DailyQuota
     weekly_schedule: list[list[bool]]  # 7 x 48, True = usage allowed
     app_rules: list[AppRule]

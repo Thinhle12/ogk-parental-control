@@ -1,0 +1,183 @@
+"""The agent run loop shared by the Windows service and ``ogk-agent run-console``."""
+from __future__ import annotations
+
+import logging
+import logging.handlers
+import threading
+import time
+from typing import Callable
+
+import httpx
+import pywintypes
+
+from ogk_agent import acl, paths
+from ogk_agent.core.clock import SystemClock, TrustedClock
+from ogk_agent.core.enforcer import Mode
+from ogk_agent.ipc.pipe_server import PipeServer
+from ogk_agent.net.client import ApiClient, make_http
+from ogk_agent.net.sync import Syncer
+from ogk_agent.service.engine import AgentEngine
+from ogk_agent.service.session import WtsSessions
+from ogk_agent.store.repo import Store
+
+log = logging.getLogger(__name__)
+
+TICK_SEC = 1.0
+SYNC_SEC = 60.0
+DEVICE_WAIT_SEC = 5.0
+PIPE_RETRY_SEC = 5.0
+MAX_TICK_FAILURES = 60
+SYNC_JOIN_SEC = 15.0
+
+_BOOT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters"
+
+
+def setup_logging() -> logging.Handler:
+    paths.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    handler = logging.handlers.RotatingFileHandler(
+        paths.LOG_DIR / "agent.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8"
+    )
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > logging.INFO:
+        root.setLevel(logging.INFO)
+    return handler
+
+
+def boot_id() -> str:
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _BOOT_KEY) as k:
+            return f"bootid:{winreg.QueryValueEx(k, 'BootId')[0]}"
+    except OSError:
+        import psutil
+
+        return f"boottime:{int(psutil.boot_time())}"
+
+
+def start_pipe(pipe, stop: threading.Event, retry_sec: float = PIPE_RETRY_SEC) -> bool:
+    """Start the pipe server, retrying while another process holds the name. False if stopped."""
+    while not stop.is_set():
+        try:
+            pipe.start()
+            return True
+        except pywintypes.error as e:
+            log.error("cannot create helper pipe (%s); retrying in %ss", e.strerror, retry_sec)
+            stop.wait(retry_sec)
+    return False
+
+
+def _wait_for_device(stop: threading.Event, wait_sec: float):
+    logged = False
+    while not stop.is_set():
+        if paths.DB_PATH.exists():
+            store = Store(paths.DB_PATH)
+            dev = store.get_device()
+            if dev is not None:
+                return store, dev
+        if not logged:
+            log.info("device not enrolled yet; waiting")
+            logged = True
+        stop.wait(wait_sec)
+    return None, None
+
+
+def _sync_loop(syncer: Syncer, stop: threading.Event, wake: threading.Event) -> None:
+    while not stop.is_set():
+        wake.clear()  # a wake-up that arrives during run_once triggers the next run at once
+        try:
+            out = syncer.run_once()
+            if out.revoked or out.unenrolled:
+                log.warning("sync: device revoked=%s unenrolled=%s", out.revoked, out.unenrolled)
+        except Exception:  # noqa: BLE001
+            log.exception("sync failed")
+        wake.wait(SYNC_SEC)
+
+
+def run_agent(
+    stop_event: threading.Event,
+    dev: bool,
+    http_factory: Callable[[str, str | None], httpx.Client] = make_http,
+    wait_sec: float = DEVICE_WAIT_SEC,
+    on_sessions: Callable[[WtsSessions], None] | None = None,
+) -> None:
+    handler = setup_logging()
+    try:
+        _run(stop_event, dev, http_factory, wait_sec, on_sessions)
+    finally:
+        logging.getLogger().removeHandler(handler)
+        handler.close()
+
+
+def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
+    log.info("agent starting (dev=%s)", dev)
+    if not dev:
+        try:  # before the DB is opened, so new -wal/-shm files inherit the locked-down DACL
+            acl.secure_data_dir(paths.DATA_DIR)
+        except Exception:  # noqa: BLE001
+            log.exception("could not secure data dir")
+    store, device = _wait_for_device(stop, wait_sec)
+    if store is None:
+        log.info("stopped before enrollment")
+        return
+    clock = SystemClock()
+    tclock = TrustedClock(clock, boot_id(), store.get_anchor())
+    sessions = WtsSessions(device.windows_user, dev=dev)
+
+    def child_session_id() -> int | None:
+        info = sessions.child_session()
+        return None if info is None else info.session_id
+
+    # Outside dev the pipe also requires the client to run in the child's session.
+    pipe = PipeServer(None if dev else paths.HELPER_EXE, expected_session=child_session_id)
+    if not start_pipe(pipe, stop):
+        return
+    if on_sessions is not None:
+        on_sessions(sessions)
+    engine = AgentEngine(store, tclock, clock, sessions, pipe)
+
+    http = http_factory(device.server_url, device.ca_path)
+    syncer = Syncer(ApiClient(http, store), store, tclock, engine.status)
+    wake = threading.Event()
+    sync_thread = threading.Thread(
+        target=_sync_loop, args=(syncer, stop, wake), name="ogk-sync", daemon=True
+    )
+    sync_thread.start()
+
+    failures = 0
+    last_ack = pipe.lock_ack_at
+    try:
+        while not stop.is_set():
+            try:
+                d = engine.tick()
+                failures = 0
+            except Exception:  # noqa: BLE001
+                failures += 1
+                log.exception("tick failed (%d consecutive)", failures)
+                if failures >= MAX_TICK_FAILURES:
+                    log.critical("%d consecutive tick failures; exiting", failures)
+                    raise SystemExit(1)
+            else:
+                ack = pipe.lock_ack_at
+                if ack != last_ack:
+                    last_ack = ack
+                    if d.mode == Mode.LOCKED:
+                        wake.set()
+            mono = time.monotonic()
+            stop.wait(TICK_SEC - (mono % TICK_SEC))
+    finally:
+        log.info("agent stopping")
+        try:
+            engine.shutdown()
+        except Exception:  # noqa: BLE001
+            log.exception("engine shutdown failed")
+        pipe.stop()
+        stop.set()
+        wake.set()
+        sync_thread.join(SYNC_JOIN_SEC)
+        if sync_thread.is_alive():
+            log.warning("sync thread did not stop within %ss", SYNC_JOIN_SEC)
+        else:
+            http.close()

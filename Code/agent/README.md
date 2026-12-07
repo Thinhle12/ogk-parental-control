@@ -1,0 +1,111 @@
+# OGK Agent (sub-project 2: Agent lõi)
+
+Dịch vụ Windows chạy trên máy của trẻ: nhận chính sách đã ký từ server, tính thời gian dùng máy theo quota và lịch tuần, cảnh báo 10/5/1 phút, khóa màn hình khi hết quota hoặc vào khung giờ cấm, và thực hiện lệnh từ phụ huynh (`lock_now`, `unlock`, `extend`).
+
+Gồm hai tiến trình:
+
+- `ogk-agent` (dịch vụ `OGKAgent`, chạy bằng SYSTEM): đồng bộ với server, giữ trạng thái trong SQLite, quyết định khóa/mở.
+- `ogk-helper` (chạy trong phiên của trẻ): icon khay, cửa sổ cảnh báo, màn hình khóa. Nói chuyện với dịch vụ qua named pipe `\.\pipe\ogk-agent`.
+
+## 1. Cài đặt để phát triển (venv)
+
+Yêu cầu Windows và Python 3.13 (`py -3.13`; alias `python` trên máy dev bị hỏng).
+
+```powershell
+cd Code\agent
+py -3.13 -m venv .venv
+.venv\Scripts\pip install -e ..\shared -e ..\server -e ".[dev]"
+```
+
+## 2. Đóng gói và cài từ thư mục đã build
+
+```powershell
+cd Code\agent
+.venv\Scripts\pip install -e ".[build]"
+powershell -File packaging\build.ps1
+```
+
+Kết quả nằm ở `dist\ogk-agent\` gồm `ogk-agent.exe` (console) và `ogk-helper.exe` (không console) chung một thư mục. Kiểm tra nhanh: `dist\ogk-agent\ogk-agent.exe --help`, và `dist\ogk-agent\ogk-helper.exe --dev-demo` (tự thoát sau khoảng 30 giây).
+
+Cài lên máy của trẻ, bằng PowerShell **Run as Administrator**:
+
+```powershell
+Copy-Item -Recurse dist\ogk-agent "C:\Program Files\OGK"
+& "C:\Program Files\OGK\ogk-agent.exe" install
+```
+
+## 3. Ghép đôi (enroll)
+
+Phụ huynh tạo mã ghép đôi trên server (`POST /enroll/pairing-codes`). Trên máy của trẻ, vẫn bằng Administrator:
+
+```powershell
+& "C:\Program Files\OGK\ogk-agent.exe" enroll `
+    --server https://<server>:8443 --code <MA-GHEP-DOI> `
+    --windows-user <tai-khoan-cua-tre> --ca <duong-dan-ca.pem> `
+    --child-name "Be An" --birth-year 2014 --device-name "May cua An"
+& "C:\Program Files\OGK\ogk-agent.exe" status
+```
+
+- `--windows-user` là tài khoản Windows của trẻ. Tài khoản này không được thuộc nhóm Administrators, nếu không lệnh enroll bị từ chối (exit 2).
+- `--ca` là chứng chỉ CA để tin cậy server dùng chứng chỉ tự ký. `--server-pubkey` (tùy chọn) ghim sẵn khóa kiểm tra chữ ký chính sách; nếu bỏ qua, agent lấy `server_public_key` từ phản hồi `POST /enroll/claim`.
+- `--child-name` và `--birth-year` chỉ cần khi mã ghép đôi chưa gắn với hồ sơ trẻ.
+- Khởi động dịch vụ sau khi enroll: `Start-Service OGKAgent`. Dịch vụ tự chạy cùng Windows.
+- **Ghim icon khay:** Windows 11 đưa icon mới vào vùng ẩn (^). Phụ huynh nên kéo icon OGK ra thanh tác vụ.
+
+## 4. Chạy thử không cài dịch vụ
+
+```powershell
+.venv\Scripts\python -m ogk_agent.cli run-console --dev
+```
+
+`--dev` bỏ qua việc kiểm tra exe và phiên đăng nhập của helper ở đầu pipe. Ở cửa sổ khác, chạy helper: `.venv\Scripts\python -m ogk_agent.helper.main --dev`.
+
+Khi chạy từ venv (chưa đóng gói), luôn dùng `--dev`. Nếu bỏ `--dev`, pipe chỉ nhận client là `C:\Program Files\OGK\ogk-helper.exe` chạy trong phiên của trẻ, nên helper chạy bằng `python` sẽ bị từ chối và agent không bao giờ kết nối được helper.
+
+Demo giao diện không cần agent: `.venv\Scripts\python -m ogk_agent.helper.main --dev-demo` hiện lần lượt cảnh báo, ân hạn và màn hình khóa rồi tự thoát.
+
+![Màn hình khóa demo](../../docs/testing/img/helper-lock-demo.png)
+
+## 5. Vị trí dữ liệu và log
+
+| Thứ | Vị trí |
+|---|---|
+| Thư mục dữ liệu | `%ProgramData%\OGK` (đổi bằng biến môi trường `OGK_DATA_DIR`) |
+| Cơ sở dữ liệu | `%ProgramData%\OGK\db\agent.db` (chỉ SYSTEM và Administrators truy cập) |
+| Log dịch vụ | `%ProgramData%\OGK\logs\` |
+| Log helper | `%LOCALAPPDATA%\OGK\helper.log` (của tài khoản trẻ) |
+
+Log không chứa token, nhưng người dùng cục bộ đọc được.
+
+## 6. Gỡ cài đặt
+
+Administrator PowerShell:
+
+```powershell
+& "C:\Program Files\OGK\ogk-agent.exe" uninstall
+Remove-Item -Recurse "C:\Program Files\OGK"
+Remove-Item -Recurse "$env:ProgramData\OGK"   # tùy chọn: xóa cả dữ liệu và log
+```
+
+## 7. Chạy test
+
+```powershell
+cd Code\agent
+.venv\Scripts\python -m pytest -q
+cd ..\server
+.venv\Scripts\python -m pytest tests ..\shared\tests -q
+```
+
+Test thủ công trên máy thật/máy ảo (CV20): xem `docs/testing/cv20-test-report.md`.
+
+## 8. Giới hạn đã biết
+
+- Quota tính theo từng máy, không cộng dồn qua nhiều máy của cùng một trẻ. Mỗi máy chỉ hỗ trợ một tài khoản của trẻ.
+- Windows 11 mặc định ẩn icon khay mới; cần ghim icon ra thanh tác vụ.
+- Lệnh từ xa mất tới 60 giây mới có hiệu lực (theo chu kỳ heartbeat). Mức dưới 5 giây qua WebSocket thuộc sub-project 3.
+- Token lưu thô, chỉ được bảo vệ bằng ACL của thư mục dữ liệu. DPAPI thuộc sub-project 3.
+- Màn hình khóa là một cửa sổ, không phải khóa mức hệ điều hành; tài khoản Administrator có thể dừng dịch vụ.
+- Khởi động lại khi không có mạng rồi chỉnh giờ hệ thống tiến lên có thể giúp trẻ có thêm một ngày quota. Đồng bộ lần sau sẽ sửa lại ngày nhưng giờ đã dùng không lấy lại được.
+- Cửa sổ khóa không tự phủ lên màn hình mới cắm vào trong lúc đang khóa.
+- Log đọc được bởi người dùng cục bộ (không chứa token).
+- Cần kiểm tra thủ công (chưa có test tự động): helper khởi chạy trong phiên của trẻ từ SYSTEM, sự kiện đổi phiên (Win+L, đăng xuất, chuyển user), SCM tự khởi động lại dịch vụ khi lỗi, Ctrl+Alt+Del không bị chặn, cửa sổ cảnh báo không cướp focus.

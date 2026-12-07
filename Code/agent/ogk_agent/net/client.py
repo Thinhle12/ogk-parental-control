@@ -1,0 +1,214 @@
+"""HTTP client for the OGK server (Bearer auth, single refresh-and-retry)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+
+import httpx
+
+from ogk_agent.store.repo import Store
+
+
+class NetworkError(Exception):
+    pass
+
+
+class DeviceRevoked(Exception):
+    pass
+
+
+class Unenrolled(Exception):
+    pass
+
+
+class BatchRejected(Exception):
+    pass
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, error_code: str):
+        super().__init__(f"{status} {error_code}")
+        self.status = status
+        self.error_code = error_code
+
+
+@dataclass
+class ClaimResult:
+    device_id: int
+    child_id: int
+    access_token: str
+    refresh_token: str
+    access_expires_at: datetime
+    server_public_key: str
+
+
+@dataclass
+class PolicyEnvelope:
+    policy_id: int
+    version: int
+    rules_json: str
+    signature: str
+    server_public_key: str
+
+
+@dataclass
+class PendingCommand:
+    id: int
+    type: str
+    payload: dict
+
+
+@dataclass
+class HeartbeatResult:
+    policy_changed: bool
+    commands: list[PendingCommand]
+
+
+def make_http(server_url: str, ca_path: str | None) -> httpx.Client:
+    return httpx.Client(base_url=server_url, verify=ca_path or True, timeout=10)
+
+
+def _utc(s: str) -> datetime:
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _error_code(r: httpx.Response) -> str:
+    try:
+        return str(r.json().get("error_code", ""))
+    except (ValueError, AttributeError):
+        return ""
+
+
+def claim(
+    http: httpx.Client,
+    code: str,
+    fingerprint: str,
+    device_name: str,
+    child_name: str | None = None,
+    birth_year: int | None = None,
+) -> ClaimResult:
+    body: dict = {"code": code, "fingerprint": fingerprint, "device_name": device_name}
+    if child_name is not None:
+        body["child_name"] = child_name
+    if birth_year is not None:
+        body["birth_year"] = birth_year
+    try:
+        r = http.post("/enroll/claim", json=body)
+    except httpx.RequestError as e:
+        raise NetworkError(str(e)) from e
+    if r.status_code >= 500:
+        raise NetworkError(f"server error {r.status_code}")
+    if r.status_code != 201:
+        raise ApiError(r.status_code, _error_code(r))
+    try:
+        d = r.json()
+        return ClaimResult(
+            d["device_id"], d["child_id"], d["access_token"], d["refresh_token"],
+            _utc(d["access_expires_at"]), d["server_public_key"],
+        )
+    except (ValueError, KeyError, TypeError) as e:
+        raise NetworkError("malformed claim response") from e
+
+
+class ApiClient:
+    def __init__(self, http: httpx.Client, store: Store):
+        self._http = http
+        self._store = store
+        self.last_server_time: datetime | None = None
+
+    def _send(self, method: str, path: str, json: dict | None, access: str) -> httpx.Response:
+        try:
+            return self._http.request(
+                method, path, json=json, headers={"Authorization": f"Bearer {access}"}
+            )
+        except httpx.RequestError as e:
+            raise NetworkError(str(e)) from e
+
+    def _refresh(self) -> None:
+        dev = self._store.get_device()
+        if dev is None:
+            raise Unenrolled("no device")
+        try:
+            r = self._http.post("/enroll/refresh", json={"refresh_token": dev.refresh_token})
+        except httpx.RequestError as e:
+            raise NetworkError(str(e)) from e
+        if r.status_code == 401:
+            if _error_code(r) == "DEVICE_REVOKED":
+                raise DeviceRevoked()
+            raise Unenrolled("refresh rejected")
+        if r.status_code >= 500:
+            raise NetworkError(f"server error {r.status_code}")
+        if r.status_code != 200:
+            raise ApiError(r.status_code, _error_code(r))
+        try:
+            d = r.json()
+            self._store.update_tokens(d["access_token"], d["refresh_token"], _utc(d["access_expires_at"]))
+        except (ValueError, KeyError, TypeError) as e:
+            raise NetworkError("malformed refresh response") from e
+
+    def _call(self, method: str, path: str, json: dict | None = None, ok_404: bool = False):
+        dev = self._store.get_device()
+        if dev is None:
+            raise Unenrolled("no device")
+        r = self._send(method, path, json, dev.access_token)
+        if r.status_code == 401 and _error_code(r) == "TOKEN_EXPIRED":
+            self._refresh()
+            r = self._send(method, path, json, self._store.get_device().access_token)
+        if r.status_code == 401 and _error_code(r) == "DEVICE_REVOKED":
+            raise DeviceRevoked()
+        if r.status_code >= 500:
+            raise NetworkError(f"server error {r.status_code}")
+        if 200 <= r.status_code < 300:
+            date = r.headers.get("Date")
+            if date:
+                try:
+                    t = parsedate_to_datetime(date)
+                    self.last_server_time = (
+                        t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
+                    )
+                except (TypeError, ValueError):
+                    pass
+            return r
+        if ok_404 and r.status_code == 404:
+            return None
+        if path == "/events" and r.status_code == 422:
+            raise BatchRejected()
+        raise ApiError(r.status_code, _error_code(r))
+
+    def get_policy(self) -> PolicyEnvelope | None:
+        r = self._call("GET", "/policy/current", ok_404=True)
+        if r is None:
+            return None
+        try:
+            d = r.json()
+            return PolicyEnvelope(
+                d["policy_id"], d["version"], d["rules_json"], d["signature"], d["server_public_key"]
+            )
+        except (ValueError, KeyError, TypeError) as e:
+            raise NetworkError("malformed policy response") from e
+
+    def heartbeat(self, policy_version: int | None, used_sec: int, status: str) -> HeartbeatResult:
+        r = self._call(
+            "POST", "/heartbeat",
+            {"policy_version": policy_version, "quota_used_today_sec": used_sec, "status": status},
+        )
+        try:
+            d = r.json()
+            cmds = [PendingCommand(c["id"], c["type"], c.get("payload") or {}) for c in d["pending_commands"]]
+            return HeartbeatResult(bool(d["policy_changed"]), cmds)
+        except (ValueError, KeyError, TypeError) as e:
+            raise NetworkError("malformed heartbeat response") from e
+
+    def post_events(self, events: list[dict]) -> int:
+        r = self._call("POST", "/events", {"events": events})
+        try:
+            return int(r.json()["accepted"])
+        except (ValueError, KeyError, TypeError) as e:
+            raise NetworkError("malformed events response") from e
+
+    def ack(self, command_id: int) -> None:
+        self._call("POST", f"/commands/{command_id}/ack")

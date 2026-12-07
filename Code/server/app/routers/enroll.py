@@ -13,6 +13,7 @@ from app.schemas.enroll import (
     RefreshRequest,
 )
 from app.security.rbac import client_ip, require_parent
+from app.security.signing import public_key_b64
 from app.security.tokens import ACCESS_TTL, rotate_refresh_token
 from app.services import enrollment_service
 
@@ -27,7 +28,7 @@ def create_pairing_code(
 
 
 @router.post("/claim", status_code=201, response_model=ClaimOut)
-def claim(body: ClaimRequest, db: Session = Depends(get_db)):
+def claim(body: ClaimRequest, request: Request, db: Session = Depends(get_db)):
     device, access, refresh = enrollment_service.claim(
         db, body.code, body.fingerprint, body.device_name, body.child_name, body.birth_year
     )
@@ -37,6 +38,7 @@ def claim(body: ClaimRequest, db: Session = Depends(get_db)):
         access_token=access,
         refresh_token=refresh,
         access_expires_at=clock.utcnow() + ACCESS_TTL,
+        server_public_key=public_key_b64(request.app.state.private_key),
     )
 
 

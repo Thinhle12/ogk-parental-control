@@ -30,6 +30,7 @@ class ClaimOut(BaseModel):
     access_token: str
     refresh_token: str
     access_expires_at: UtcDatetime
+    server_public_key: str
 
 
 class RefreshRequest(BaseModel):
