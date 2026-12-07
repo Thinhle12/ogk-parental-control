@@ -24,6 +24,8 @@ def __getattr__(name: str) -> Path:
         return data_dir() / "db"
     if name == "DB_PATH":
         return data_dir() / "db" / "agent.db"
+    if name == "PINNED_CERT":
+        return data_dir() / "pinned_server.pem"
     if name == "LOG_DIR":
         return data_dir() / "logs"
     if name == "INSTALL_DIR":

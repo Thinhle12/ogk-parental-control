@@ -1,3 +1,4 @@
+import ssl as ssl_mod
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -125,6 +126,69 @@ def test_5xx_is_network_error(store, enrolled):
 def test_make_http():
     c = make_http("https://example.test", None)
     assert str(c.base_url).startswith("https://example.test") and c.timeout.read == 10
+    c.close()
+
+
+def test_make_http_uses_pinned_context(monkeypatch):
+    import ssl
+
+    from ogk_agent.net import client as client_mod
+
+    ctx = ssl.create_default_context()
+    seen = []
+    monkeypatch.setattr(client_mod, "pinned_context", lambda p: seen.append(p) or ctx)
+    real = httpx.Client
+    captured = {}
+
+    def spy(*a, **kw):
+        captured.update(kw)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(client_mod.httpx, "Client", spy)
+    c = make_http("https://example.test", r"C:\ProgramData\OGK\pinned_server.pem")
+    c.close()
+    assert seen == [r"C:\ProgramData\OGK\pinned_server.pem"] and captured["verify"] is ctx
+
+
+def _cert_failure(req):
+    cause = ssl_mod.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+    raise httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed") from cause
+
+
+def test_pinned_cert_mismatch_is_network_error_and_logged(store, enrolled, caplog):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        _cert_failure(req)
+
+    with caplog.at_level("ERROR", logger="ogk_agent.net.client"):
+        with pytest.raises(NetworkError):
+            ApiClient(_mock_client(None, handler), store).heartbeat(None, 0, "ok")
+    msgs = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert msgs == ["server certificate does not match the pinned certificate"]
+    assert len(calls) == 1  # never retried (and never unpinned)
+    dev = store.get_device()
+    assert dev.access_token not in caplog.text and dev.refresh_token not in caplog.text
+
+
+def test_plain_network_error_is_not_logged_as_cert_mismatch(store, enrolled, caplog):
+    def handler(req):
+        raise httpx.ConnectError("down")
+
+    with caplog.at_level("ERROR", logger="ogk_agent.net.client"):
+        with pytest.raises(NetworkError):
+            ApiClient(_mock_client(None, handler), store).heartbeat(None, 0, "ok")
+    assert "pinned" not in caplog.text
+
+
+def test_claim_cert_mismatch_logged(caplog):
+    c = httpx.Client(base_url="https://x", transport=httpx.MockTransport(_cert_failure))
+    with caplog.at_level("ERROR", logger="ogk_agent.net.client"):
+        with pytest.raises(NetworkError):
+            claim(c, "CODE", "fp", "PC")
+    assert "server certificate does not match the pinned certificate" in caplog.text
+    assert "CODE" not in caplog.text
 
 
 def test_revoked_device_refresh_raises_device_revoked(server, parent, enrolled, store, monkeypatch):

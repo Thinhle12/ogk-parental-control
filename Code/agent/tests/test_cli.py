@@ -1,3 +1,4 @@
+import hashlib
 import signal
 import threading
 
@@ -5,6 +6,7 @@ import pytest
 
 from ogk_agent import cli, paths
 from ogk_agent.core.enforcer import Decision
+from ogk_agent.net.pinning import der_to_pem
 from ogk_agent.service import engine as engine_mod
 from ogk_agent.service import main as service_main
 from ogk_agent.service.engine import SessionInfo
@@ -12,6 +14,9 @@ from ogk_agent.store.repo import Store
 
 
 _REAL_LOCAL_GROUPS = cli.local_groups
+
+_FAKE_DER = b"\x30\x03\x02\x01\x07"  # served by the stubbed fetch_server_cert
+_FAKE_SHA = hashlib.sha256(_FAKE_DER).hexdigest()
 
 
 @pytest.fixture(autouse=True)
@@ -22,12 +27,14 @@ def data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "is_user_admin", lambda: True)  # enroll/install run elevated
     # Real DACLs would lock the test user out of its own tmp dir; covered by the acl tests.
     monkeypatch.setattr(cli, "secure_dirs", lambda: paths.DB_DIR.mkdir(parents=True, exist_ok=True))
+    # No real TLS server behind https://testserver: the pinned fetch returns a fixed DER.
+    monkeypatch.setattr(cli, "fetch_server_cert", lambda host, port: _FAKE_DER)
     return d
 
 
 def _enroll_argv(code, *extra):
     return ["enroll", "--server", "https://testserver", "--code", code, "--windows-user", "kid",
-            *extra]
+            "--cert-sha256", _FAKE_SHA, *extra]
 
 
 def _factory(server):
@@ -62,6 +69,146 @@ def test_enroll_rejects_pubkey_mismatch(server, pairing_code, data_dir):
                   http_factory=_factory(server))
     assert rc == 3
     assert not paths.DB_PATH.exists() or Store(paths.DB_PATH).get_device() is None
+
+
+# ---- certificate pinning (https) ----------------------------------------
+
+
+def _https_argv(code, *extra):
+    return ["enroll", "--server", "https://testserver", "--code", code, "--windows-user", "kid",
+            *extra]
+
+
+@pytest.fixture
+def fetched(monkeypatch):
+    seen = []
+
+    def fake_fetch(host, port):
+        seen.append((host, port))
+        return _FAKE_DER
+
+    monkeypatch.setattr(cli, "fetch_server_cert", fake_fetch)
+    return seen
+
+
+def _recording_factory(server, calls):
+    def factory(url, ca):
+        calls.append((url, ca))
+        return server
+    return factory
+
+
+def _pem_path():
+    return paths.DATA_DIR / "pinned_server.pem"
+
+
+def test_enroll_https_requires_cert_sha256(server, pairing_code, fetched, capsys):
+    calls = []
+    rc = cli.main(_https_argv(pairing_code), http_factory=_recording_factory(server, calls))
+    assert rc == 2 and calls == [] and fetched == []
+    assert "--cert-sha256" in capsys.readouterr().err
+    assert not paths.DB_PATH.exists()
+
+
+def test_enroll_bad_cert_sha256_format_exit_2(server, pairing_code, fetched):
+    calls = []
+    rc = cli.main(_https_argv(pairing_code, "--cert-sha256", "abc"),
+                  http_factory=_recording_factory(server, calls))
+    assert rc == 2 and calls == [] and fetched == []
+
+
+def test_enroll_wrong_fingerprint_exit_3_saves_nothing(server, pairing_code, fetched, capsys):
+    calls = []
+    rc = cli.main(_https_argv(pairing_code, "--cert-sha256", hashlib.sha256(b"other").hexdigest()),
+                  http_factory=_recording_factory(server, calls))
+    assert rc == 3
+    assert fetched == [("testserver", 443)]
+    assert calls == []  # nothing (no pairing code) was sent over the unverified channel
+    assert not _pem_path().exists()
+    assert not paths.DB_PATH.exists() or Store(paths.DB_PATH).get_device() is None
+    err = capsys.readouterr().err
+    assert "does not match" in err and pairing_code not in err
+
+
+def test_enroll_right_fingerprint_saves_pem_and_ca_path(server, pairing_code, fetched):
+    calls = []
+    colon = ":".join(_FAKE_SHA[i:i + 2] for i in range(0, 64, 2)).upper()
+    rc = cli.main(_https_argv(pairing_code, "--cert-sha256", colon),
+                  http_factory=_recording_factory(server, calls))
+    assert rc == 0
+    pem = _pem_path()
+    assert pem.read_text() == der_to_pem(_FAKE_DER)
+    assert calls == [("https://testserver", str(pem))]
+    dev = Store(paths.DB_PATH).get_device()
+    assert dev.ca_path == str(pem) and dev.server_url == "https://testserver"
+    assert not list(paths.DATA_DIR.glob("*.tmp"))
+
+
+def test_enroll_custom_port_is_used_for_fetch(server, pairing_code, fetched):
+    argv = ["enroll", "--server", "https://testserver:8443", "--code", pairing_code,
+            "--windows-user", "kid", "--cert-sha256", _FAKE_SHA]
+    assert cli.main(argv, http_factory=_factory(server)) == 0
+    assert fetched == [("testserver", 8443)]
+
+
+def test_enroll_pinned_claim_rejected_leaves_no_pem(server, fetched):
+    rc = cli.main(_https_argv("BADCODE1", "--cert-sha256", _FAKE_SHA), http_factory=_factory(server))
+    assert rc == 3
+    assert not _pem_path().exists()
+    assert not list(paths.DATA_DIR.glob("*.tmp"))
+    assert not paths.DB_PATH.exists() or Store(paths.DB_PATH).get_device() is None
+
+
+def test_enroll_pinned_claim_rejected_keeps_previous_pem(server, fetched, data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _pem_path().write_text("previous")
+    rc = cli.main(_https_argv("BADCODE1", "--cert-sha256", _FAKE_SHA), http_factory=_factory(server))
+    assert rc == 3
+    assert _pem_path().read_text() == "previous"
+
+
+def test_enroll_fetch_failure_exit_3(server, pairing_code, monkeypatch):
+    def boom(host, port):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(cli, "fetch_server_cert", boom)
+    rc = cli.main(_https_argv(pairing_code, "--cert-sha256", _FAKE_SHA), http_factory=_factory(server))
+    assert rc == 3
+    assert not _pem_path().exists()
+
+
+def test_enroll_http_without_dev_exit_2(server, pairing_code, capsys):
+    calls = []
+    argv = ["enroll", "--server", "http://testserver", "--code", pairing_code, "--windows-user", "kid"]
+    assert cli.main(argv, http_factory=_recording_factory(server, calls)) == 2
+    assert calls == []
+    assert "--dev" in capsys.readouterr().err
+
+
+def test_enroll_http_with_dev_ok(server, pairing_code):
+    calls = []
+    argv = ["enroll", "--server", "http://testserver", "--code", pairing_code, "--windows-user", "kid",
+            "--dev"]
+    assert cli.main(argv, http_factory=_recording_factory(server, calls)) == 0
+    assert calls == [("http://testserver", None)]
+    assert Store(paths.DB_PATH).get_device().ca_path is None
+    assert not _pem_path().exists()
+
+
+def test_enroll_dev_https_with_plain_ca(server, pairing_code, tmp_path, fetched):
+    ca = tmp_path / "lab-ca.pem"
+    ca.write_text("ca")
+    calls = []
+    rc = cli.main(_https_argv(pairing_code, "--dev", "--ca", str(ca)),
+                  http_factory=_recording_factory(server, calls))
+    assert rc == 0 and fetched == []
+    assert calls == [("https://testserver", str(ca.resolve()))]
+
+
+def test_enroll_other_scheme_exit_2(server, pairing_code):
+    argv = ["enroll", "--server", "ftp://testserver", "--code", pairing_code, "--windows-user", "kid",
+            "--dev"]
+    assert cli.main(argv, http_factory=_factory(server)) == 2
 
 
 class _ClosingHttp:

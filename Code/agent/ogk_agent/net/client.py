@@ -1,13 +1,20 @@
 """HTTP client for the OGK server (Bearer auth, single refresh-and-retry)."""
 from __future__ import annotations
 
+import logging
+import ssl
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 import httpx
 
+from ogk_agent.net.pinning import pinned_context
 from ogk_agent.store.repo import Store
+
+log = logging.getLogger(__name__)
+
+CERT_MISMATCH_MSG = "server certificate does not match the pinned certificate"
 
 
 class NetworkError(Exception):
@@ -66,7 +73,28 @@ class HeartbeatResult:
 
 
 def make_http(server_url: str, ca_path: str | None) -> httpx.Client:
-    return httpx.Client(base_url=server_url, verify=ca_path or True, timeout=10)
+    """``ca_path`` is the pinned server certificate (or, with ``--dev``, a plain CA file)."""
+    verify: ssl.SSLContext | bool = pinned_context(ca_path) if ca_path else True
+    return httpx.Client(base_url=server_url, verify=verify, timeout=10)
+
+
+def _is_cert_failure(e: BaseException) -> bool:
+    seen: set[int] = set()
+    cur: BaseException | None = e
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(cur):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _network_error(e: httpx.RequestError) -> NetworkError:
+    """Map a transport error; a TLS verify failure is logged (never retried without the pin)."""
+    if _is_cert_failure(e):
+        log.error(CERT_MISMATCH_MSG)
+        return NetworkError(CERT_MISMATCH_MSG)
+    return NetworkError(str(e))
 
 
 def _utc(s: str) -> datetime:
@@ -99,7 +127,7 @@ def claim(
     try:
         r = http.post("/enroll/claim", json=body)
     except httpx.RequestError as e:
-        raise NetworkError(str(e)) from e
+        raise _network_error(e) from e
     if r.status_code >= 500:
         raise NetworkError(f"server error {r.status_code}")
     if r.status_code != 201:
@@ -126,7 +154,7 @@ class ApiClient:
                 method, path, json=json, headers={"Authorization": f"Bearer {access}"}
             )
         except httpx.RequestError as e:
-            raise NetworkError(str(e)) from e
+            raise _network_error(e) from e
 
     def _refresh(self) -> None:
         dev = self._store.get_device()
@@ -135,7 +163,7 @@ class ApiClient:
         try:
             r = self._http.post("/enroll/refresh", json={"refresh_token": dev.refresh_token})
         except httpx.RequestError as e:
-            raise NetworkError(str(e)) from e
+            raise _network_error(e) from e
         if r.status_code == 401:
             if _error_code(r) == "DEVICE_REVOKED":
                 raise DeviceRevoked()

@@ -41,13 +41,13 @@ Phụ huynh tạo mã ghép đôi trên server (`POST /enroll/pairing-codes`). T
 ```powershell
 & "C:\Program Files\OGK\ogk-agent.exe" enroll `
     --server https://<server>:8443 --code <MA-GHEP-DOI> `
-    --windows-user <tai-khoan-cua-tre> --ca <duong-dan-ca.pem> `
+    --windows-user <tai-khoan-cua-tre> --cert-sha256 <SHA-256-chung-chi-server> `
     --child-name "Be An" --birth-year 2014 --device-name "May cua An"
 & "C:\Program Files\OGK\ogk-agent.exe" status
 ```
 
 - `--windows-user` là tài khoản Windows của trẻ. Tài khoản này không được thuộc nhóm Administrators, nếu không lệnh enroll bị từ chối (exit 2).
-- `--ca` là chứng chỉ CA để tin cậy server dùng chứng chỉ tự ký. `--server-pubkey` (tùy chọn) ghim sẵn khóa kiểm tra chữ ký chính sách; nếu bỏ qua, agent lấy `server_public_key` từ phản hồi `POST /enroll/claim`.
+- `--cert-sha256` (bắt buộc với `https://`) là SHA-256 của chứng chỉ server (hex, chấp nhận dấu `:`). Agent so khớp trước khi gửi mã ghép đôi; sai thì thoát mã 3 và không lưu gì; khớp thì ghim chứng chỉ vào `C:\ProgramData\OGK\pinned_server.pem`. Tên máy trong `--server` phải có trong SAN của chứng chỉ. `http://` hoặc `--ca` (CA thường, không ghim) chỉ dùng được kèm `--dev` (phòng lab). `--server-pubkey` (tùy chọn) ghim sẵn khóa kiểm tra chữ ký chính sách; nếu bỏ qua, agent lấy `server_public_key` từ phản hồi `POST /enroll/claim`.
 - `--child-name` và `--birth-year` chỉ cần khi mã ghép đôi chưa gắn với hồ sơ trẻ.
 - Khởi động dịch vụ sau khi enroll: `Start-Service OGKAgent`. Dịch vụ tự chạy cùng Windows.
 - **Ghim icon khay:** Windows 11 đưa icon mới vào vùng ẩn (^). Phụ huynh nên kéo icon OGK ra thanh tác vụ.
