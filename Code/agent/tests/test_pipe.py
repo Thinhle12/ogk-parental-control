@@ -55,7 +55,7 @@ def client_factory(name):
     clients = []
 
     def make():
-        c = PipeClient(name=name)
+        c = PipeClient(name=name, verify_server=False)
         c.connect(timeout_sec=3)
         clients.append(c)
         return c
@@ -141,7 +141,7 @@ def test_split_writes_are_reassembled(server_factory, client_factory):
 @win_only
 def test_pipe_rejects_wrong_exe(server_factory, name):
     srv = server_factory(Path("C:/nope.exe"))
-    c = PipeClient(name=name)
+    c = PipeClient(name=name, verify_server=False)
     c.connect(timeout_sec=3)
     try:
         try:
@@ -201,7 +201,7 @@ def test_new_client_replaces_old(server_factory, client_factory):
 def test_report_kept_after_disconnect_and_send_without_client(server_factory, name):
     srv = server_factory(None)
     srv.send(encode("toast", text="nobody"))  # no client: silently dropped
-    c = PipeClient(name=name)
+    c = PipeClient(name=name, verify_server=False)
     c.connect(timeout_sec=3)
     c.send(encode("report", idle_sec=4, fg_process=None))
     assert wait_for(lambda: srv.latest_report() is not None)
@@ -215,7 +215,7 @@ def test_report_kept_after_disconnect_and_send_without_client(server_factory, na
 def test_stop_is_fast_and_threads_end(name):
     srv = PipeServer(None, name=name)
     srv.start()
-    c = PipeClient(name=name)
+    c = PipeClient(name=name, verify_server=False)
     c.connect(timeout_sec=3)
     c.send(encode("report", idle_sec=1, fg_process=None))
     assert wait_for(lambda: srv.latest_report() is not None)
@@ -230,7 +230,7 @@ def test_stop_is_fast_and_threads_end(name):
 
 @win_only
 def test_client_connect_timeout(name):
-    c = PipeClient(name=name)
+    c = PipeClient(name=name, verify_server=False)
     t0 = time.monotonic()
     with pytest.raises(TimeoutError):
         c.connect(timeout_sec=0.3)
@@ -245,7 +245,8 @@ def test_pipe_dacl(server_factory, name):
 
     server_factory(None)
     h = win32file.CreateFile(
-        name, win32file.GENERIC_READ, 0, None, win32file.OPEN_EXISTING, 0, None
+        # READ_CONTROL via ownership: the test user created (owns) the pipe.
+        name, ntsecuritycon.READ_CONTROL, 0, None, win32file.OPEN_EXISTING, 0, None
     )
     try:
         sd = win32security.GetSecurityInfo(
@@ -259,19 +260,27 @@ def test_pipe_dacl(server_factory, name):
         (ace_type, _flags), mask, sid = dacl.GetAce(i)
         assert ace_type == win32security.ACCESS_ALLOWED_ACE_TYPE
         aces[win32security.ConvertSidToStringSid(sid)] = mask
-    assert set(aces) == {"S-1-5-18", "S-1-5-32-544", "S-1-5-4"}
+    from ogk_agent.ipc.pipe_server import _current_user_sid
+
+    assert set(aces) == {"S-1-5-18", "S-1-5-32-544", "S-1-5-4", _current_user_sid()}
     full = ntsecuritycon.FILE_ALL_ACCESS
     assert aces["S-1-5-18"] & full == full
     assert aces["S-1-5-32-544"] & full == full
-    rw = ntsecuritycon.FILE_GENERIC_READ | ntsecuritycon.FILE_GENERIC_WRITE
-    assert aces["S-1-5-4"] & rw == rw
-    assert aces["S-1-5-4"] & full != full
+    assert aces["S-1-5-4"] == (
+        ntsecuritycon.FILE_READ_DATA
+        | ntsecuritycon.FILE_WRITE_DATA
+        | ntsecuritycon.FILE_READ_ATTRIBUTES
+        | ntsecuritycon.SYNCHRONIZE
+    )
+    # No instance creation (squatting), no DACL/owner changes for the child.
+    assert aces["S-1-5-4"] & ntsecuritycon.FILE_CREATE_PIPE_INSTANCE == 0
+    assert aces["S-1-5-4"] & (ntsecuritycon.WRITE_DAC | ntsecuritycon.WRITE_OWNER) == 0
 
 
 @win_only
 def test_wrong_exe_logs_warning(server_factory, name, caplog):
     server_factory(Path("C:/nope.exe"))
-    c = PipeClient(name=name)
+    c = PipeClient(name=name, verify_server=False)
     c.connect(timeout_sec=3)
     try:
         assert wait_for(lambda: any("rejected" in r.getMessage() for r in caplog.records))
@@ -280,3 +289,28 @@ def test_wrong_exe_logs_warning(server_factory, name, caplog):
         assert f"pid={os.getpid()}" in rec.getMessage()
     finally:
         c.close()
+
+
+def test_server_session_check():
+    from ogk_agent.ipc.pipe_client import server_session_ok
+
+    assert server_session_ok(0, verify=True)
+    assert not server_session_ok(1, verify=True)
+    assert not server_session_ok(None, verify=True)  # unknown session
+    assert server_session_ok(1, verify=False)
+    assert server_session_ok(None, verify=False)
+
+
+@win_only
+def test_client_refuses_server_outside_session_0(server_factory, name):
+    import win32ts
+
+    if win32ts.ProcessIdToSessionId(os.getpid()) == 0:
+        pytest.skip("test process runs in session 0")
+    server_factory(None)
+    c = PipeClient(name=name)  # verify_server defaults to True
+    with pytest.raises(ConnectionRefusedError):
+        c.connect(timeout_sec=3)
+    with pytest.raises(ConnectionError):
+        c.send(encode("hello", pid=1, session_id=1, helper_version="0.1"))
+    c.close()

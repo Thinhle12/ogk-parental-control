@@ -16,6 +16,7 @@ from pathlib import Path
 import ntsecuritycon
 import psutil
 import pywintypes
+import win32api
 import win32event
 import win32file
 import win32pipe
@@ -43,16 +44,32 @@ _JOIN_TIMEOUT_SEC = 1.5
 _SID_SYSTEM = "S-1-5-18"
 _SID_ADMINISTRATORS = "S-1-5-32-544"
 _SID_INTERACTIVE = "S-1-5-4"
+# Not GENERIC_WRITE: for pipes that includes FILE_CREATE_PIPE_INSTANCE, which
+# would let the child create a fake server instance of our pipe.
+_INTERACTIVE_ACCESS = (
+    ntsecuritycon.FILE_READ_DATA
+    | ntsecuritycon.FILE_WRITE_DATA
+    | ntsecuritycon.FILE_READ_ATTRIBUTES
+    | ntsecuritycon.SYNCHRONIZE
+)
 
 
 def _security_attributes() -> win32security.SECURITY_ATTRIBUTES:
-    """DACL: SYSTEM and Administrators full control, INTERACTIVE read/write."""
+    """DACL: SYSTEM, Administrators (and the creating account) full control;
+    INTERACTIVE data read/write only."""
     acl = win32security.ACL()
-    for sid, mask in (
+    entries = [
         (_SID_SYSTEM, ntsecuritycon.GENERIC_ALL),
         (_SID_ADMINISTRATORS, ntsecuritycon.GENERIC_ALL),
-        (_SID_INTERACTIVE, ntsecuritycon.GENERIC_READ | ntsecuritycon.GENERIC_WRITE),
-    ):
+        (_SID_INTERACTIVE, _INTERACTIVE_ACCESS),
+    ]
+    # The creating account needs FILE_CREATE_PIPE_INSTANCE to add instances.
+    # In production that is SYSTEM (already listed); in tests / --dev it is
+    # the (possibly non-elevated) developer account.
+    own = _current_user_sid()
+    if own not in {sid for sid, _ in entries}:
+        entries.append((own, ntsecuritycon.GENERIC_ALL))
+    for sid, mask in entries:
         acl.AddAccessAllowedAce(
             win32security.ACL_REVISION, mask, win32security.ConvertStringSidToSid(sid)
         )
@@ -62,6 +79,17 @@ def _security_attributes() -> win32security.SECURITY_ATTRIBUTES:
     sa.SECURITY_DESCRIPTOR = sd
     sa.bInheritHandle = 0
     return sa
+
+
+def _current_user_sid() -> str:
+    token = win32security.OpenProcessToken(
+        win32api.GetCurrentProcess(), win32security.TOKEN_QUERY
+    )
+    try:
+        sid, _ = win32security.GetTokenInformation(token, win32security.TokenUser)
+    finally:
+        token.Close()
+    return win32security.ConvertSidToStringSid(sid)
 
 
 def _norm_path(path: str | os.PathLike) -> str:
