@@ -42,7 +42,10 @@ def apply_command(store: Store, cmd: PendingCommand, local_now: datetime) -> lis
         store.set_override(today, until)
         return [EventDraft(EventType.override_granted, local_now, "unlock")]
     if cmd.type == "extend_minutes":
-        minutes = int(cmd.payload["minutes"])
+        minutes = cmd.payload.get("minutes") if isinstance(cmd.payload, dict) else None
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or minutes <= 0:
+            log.warning("extend_minutes command %s has invalid payload; ignored", cmd.id)
+            return []
         store.add_bonus(today, minutes * 60)
         return [EventDraft(EventType.override_granted, local_now, f"extend:{minutes}")]
     if cmd.type == "erase_cache":
@@ -86,12 +89,17 @@ class Syncer:
             tclock.sync(api.last_server_time)
         store.set_state("last_successful_sync_at", tclock.now().isoformat())
 
-        if hb.policy_changed or policy is None:
-            out.policy_updated = self._fetch_policy(policy)
-
+        # Commands are delivered once by the server: process them before anything that may fail.
         self._process_commands(hb.commands)
+
+        fetch_failed = False
+        if hb.policy_changed or policy is None:
+            try:
+                out.policy_updated = self._fetch_policy(policy)
+            except NetworkError:
+                fetch_failed = True
         out.events_sent = self._upload()
-        out.ok = True
+        out.ok = not fetch_failed
 
     def _fetch_policy(self, current: StoredPolicy | None) -> bool:
         env = self._api.get_policy()
@@ -113,13 +121,19 @@ class Syncer:
         store = self._store
         for cmd in commands:
             if store.mark_command_applied(str(cmd.id)):
-                now = self._tclock.local_now()
-                drafts = apply_command(store, cmd, now)
-                pol = store.get_policy()
-                dev = store.get_device()
-                for d in drafts:
-                    store.enqueue(d, dev.device_id, pol.policy_id if pol else None)
-            self._api.ack(cmd.id)
+                try:
+                    now = self._tclock.local_now()
+                    drafts = apply_command(store, cmd, now)
+                    pol = store.get_policy()
+                    dev = store.get_device()
+                    for d in drafts:
+                        store.enqueue(d, dev.device_id, pol.policy_id if pol else None)
+                except Exception:
+                    log.warning("failed to apply command id=%s type=%s", cmd.id, cmd.type, exc_info=True)
+            try:
+                self._api.ack(cmd.id)
+            except NetworkError:
+                log.warning("ack failed for command id=%s", cmd.id)
 
     def _upload(self) -> int:
         store = self._store

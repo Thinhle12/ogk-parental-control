@@ -144,19 +144,64 @@ def test_duplicate_command_applied_once(syncer, store, api, tclock, monkeypatch)
     assert acks == [7, 7]
 
 
-def test_ack_network_error_stops(syncer, store, api, tclock, monkeypatch):
+def test_ack_failure_does_not_stop_processing(syncer, store, api, tclock, monkeypatch):
     from ogk_agent.net.client import HeartbeatResult
 
     cmds = [PendingCommand(1, "extend_minutes", {"minutes": 1}), PendingCommand(2, "extend_minutes", {"minutes": 1})]
     monkeypatch.setattr(api, "heartbeat", lambda v, u, s: HeartbeatResult(False, cmds))
+    calls = []
 
     def bad(cid):
+        calls.append(cid)
         raise NetworkError("x")
 
     monkeypatch.setattr(api, "ack", bad)
+    syncer.run_once()
+    assert calls == [1, 2]
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 120
+
+
+@pytest.mark.parametrize("payload", [{}, {"minutes": "15"}, {"minutes": 0}, {"minutes": -5}, {"minutes": True}, None])
+def test_extend_invalid_payload_ignored(store, tclock, payload):
+    now = tclock.local_now()
+    assert apply_command(store, PendingCommand(1, "extend_minutes", payload), now) == []
+    assert store.get_usage(now.date()).bonus_sec == 0
+
+
+def test_commands_applied_even_if_policy_fetch_fails(syncer, store, api, tclock, monkeypatch):
+    from ogk_agent.net.client import HeartbeatResult
+
+    monkeypatch.setattr(api, "heartbeat", lambda v, u, s: HeartbeatResult(True, [PendingCommand(1, "extend_minutes", {"minutes": 5})]))
+
+    def down():
+        raise NetworkError("x")
+
+    monkeypatch.setattr(api, "get_policy", down)
+    monkeypatch.setattr(api, "ack", lambda cid: None)
     out = syncer.run_once()
     assert not out.ok
-    assert store.get_usage(tclock.local_now().date()).bonus_sec == 60
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 300
+
+
+def test_apply_crash_does_not_skip_rest(syncer, store, api, tclock, monkeypatch):
+    from ogk_agent.net.client import HeartbeatResult
+    import ogk_agent.net.sync as sync_mod
+
+    cmds = [PendingCommand(1, "lock_now", {}), PendingCommand(2, "extend_minutes", {"minutes": 2})]
+    monkeypatch.setattr(api, "heartbeat", lambda v, u, s: HeartbeatResult(False, cmds))
+    acks = []
+    monkeypatch.setattr(api, "ack", lambda cid: acks.append(cid))
+    real = sync_mod.apply_command
+
+    def boom(st, cmd, now):
+        if cmd.id == 1:
+            raise RuntimeError("boom")
+        return real(st, cmd, now)
+
+    monkeypatch.setattr(sync_mod, "apply_command", boom)
+    assert syncer.run_once().ok
+    assert acks == [1, 2]
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 120
 
 
 def test_erase_data_flow(syncer, store, parent, enrolled, tclock):
