@@ -36,7 +36,7 @@ def test_heartbeat_no_policy(dev):
     assert body == {"policy_version_current": None, "policy_changed": False, "pending_commands": []}
 
 
-def test_pending_commands_delivered_once(parent_client, enrolled_device, dev):
+def test_pending_commands_listed_in_order(parent_client, enrolled_device, dev):
     did = enrolled_device[0]
     a = parent_client.post("/commands", json={"device_id": did, "type": "lock_now"}).json()["id"]
     b = parent_client.post(
@@ -46,7 +46,36 @@ def test_pending_commands_delivered_once(parent_client, enrolled_device, dev):
     assert [c["id"] for c in cmds] == [a, b]
     assert cmds[0]["type"] == "lock_now" and cmds[0]["payload"] == {} and "created_at" in cmds[0]
     assert cmds[1]["payload"] == {"minutes": 15}
+    for c in cmds:
+        assert dev.post(f"/commands/{c['id']}/ack").status_code == 204
     assert hb(dev).json()["pending_commands"] == []
+
+
+def test_unacked_command_redelivered_until_acked(parent_client, enrolled_device, dev):
+    cid = parent_client.post("/commands", json={"device_id": enrolled_device[0], "type": "lock_now"}).json()["id"]
+    assert [c["id"] for c in hb(dev).json()["pending_commands"]] == [cid]
+    assert [c["id"] for c in hb(dev).json()["pending_commands"]] == [cid]
+    assert dev.post(f"/commands/{cid}/ack").status_code == 204
+    assert hb(dev).json()["pending_commands"] == []
+
+
+def test_delivered_at_keeps_first_delivery(parent_client, enrolled_device, dev, db, frozen_now):
+    from app.models import Command
+
+    cid = parent_client.post("/commands", json={"device_id": enrolled_device[0], "type": "lock_now"}).json()["id"]
+    hb(dev)
+    first = frozen_now.value
+    frozen_now.advance(minutes=5)
+    hb(dev)
+    db.expire_all()
+    assert db.get(Command, cid).delivered_at == first
+
+
+def test_acked_commands_not_returned(parent_client, enrolled_device, dev):
+    a = parent_client.post("/commands", json={"device_id": enrolled_device[0], "type": "lock_now"}).json()["id"]
+    b = parent_client.post("/commands", json={"device_id": enrolled_device[0], "type": "unlock"}).json()["id"]
+    dev.post(f"/commands/{a}/ack")
+    assert [c["id"] for c in hb(dev).json()["pending_commands"]] == [b]
 
 
 def test_commands_not_leaked_to_other_device(parent_client, enrolled_device, dev, client, device_client):
