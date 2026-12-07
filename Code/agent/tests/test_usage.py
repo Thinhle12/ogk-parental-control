@@ -60,11 +60,11 @@ def test_none_process_closes_and_close():
 
 def test_exe_name_normalized():
     tr = AppTracker(None)
-    ev = tr.tick(True, "C:\X\Chrome.EXE", T, 1)
+    ev = tr.tick(True, r"C:\X\Chrome.EXE", T, 1)
     assert ev[0].subject == "chrome.exe"
     ev = tr.tick(True, "/usr/bin/Foo", T, 1)
     assert [e.subject for e in ev] == ["chrome.exe", "foo"]
     ev = tr.tick(True, "a" * 300, T, 1)
     assert len(ev[1].subject) == 253
-    assert tr.tick(True, "C:\X\\", T, 1)[0].type == EventType.app_stop
+    assert tr.tick(True, "C:\\X\\", T, 1)[0].type == EventType.app_stop
     assert tr.current is None

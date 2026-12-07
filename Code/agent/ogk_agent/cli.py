@@ -100,6 +100,11 @@ def failure_actions() -> dict:
     }
 
 
+def secure_dirs() -> None:
+    """Create DATA_DIR and its db subfolder with their protected DACLs."""
+    acl.secure_data_dir(paths.DATA_DIR)
+
+
 def _install_service() -> None:
     import win32service
     import win32serviceutil
@@ -156,7 +161,7 @@ def _cmd_install(args) -> int:
         _err("install requires an elevated Administrator prompt")
         return 2
     _install_service()
-    acl.secure_data_dir(paths.DATA_DIR)
+    secure_dirs()
     print(f"service {SERVICE_NAME} installed (automatic start, restart on failure)")
     return 0
 
@@ -194,6 +199,12 @@ def _cmd_enroll(args, http_factory) -> int:
     if args.server_pubkey is not None and args.server_pubkey != res.server_public_key:
         _err("server public key does not match --server-pubkey; nothing saved")
         return 3
+    try:
+        secure_dirs()  # before the DB (and its -wal) is created
+    except Exception as e:  # noqa: BLE001
+        if not paths.DB_DIR.is_dir():
+            _err(f"cannot create {paths.DB_DIR} ({e}); run from an elevated Administrator prompt")
+            return 2
     Store(paths.DB_PATH).save_device(Device(
         args.server, ca, res.device_id, res.child_id, res.access_token, res.refresh_token,
         res.access_expires_at, res.server_public_key, datetime.now(timezone.utc), "enrolled",

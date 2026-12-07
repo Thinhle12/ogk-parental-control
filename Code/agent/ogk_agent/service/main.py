@@ -113,16 +113,15 @@ def run_agent(
 
 def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
     log.info("agent starting (dev=%s)", dev)
+    if not dev:
+        try:  # before the DB is opened, so new -wal/-shm files inherit the locked-down DACL
+            acl.secure_data_dir(paths.DATA_DIR)
+        except Exception:  # noqa: BLE001
+            log.exception("could not secure data dir")
     store, device = _wait_for_device(stop, wait_sec)
     if store is None:
         log.info("stopped before enrollment")
         return
-    if not dev:
-        try:
-            acl.secure_data_dir(paths.DATA_DIR)
-        except Exception:  # noqa: BLE001
-            log.exception("could not secure data dir")
-
     clock = SystemClock()
     tclock = TrustedClock(clock, boot_id(), store.get_anchor())
     pipe = PipeServer(None if dev else paths.HELPER_EXE)

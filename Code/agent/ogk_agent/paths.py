@@ -20,8 +20,10 @@ def install_dir() -> Path:
 def __getattr__(name: str) -> Path:
     if name == "DATA_DIR":
         return data_dir()
+    if name == "DB_DIR":
+        return data_dir() / "db"
     if name == "DB_PATH":
-        return data_dir() / "agent.db"
+        return data_dir() / "db" / "agent.db"
     if name == "LOG_DIR":
         return data_dir() / "logs"
     if name == "INSTALL_DIR":

@@ -17,6 +17,8 @@ def data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("OGK_DATA_DIR", str(d))
     monkeypatch.setattr(cli, "local_groups", lambda user: ["Users"])
     monkeypatch.setattr(cli, "is_user_admin", lambda: False)
+    # Real DACLs would lock the test user out of its own tmp dir; covered by the acl tests.
+    monkeypatch.setattr(cli, "secure_dirs", lambda: paths.DB_DIR.mkdir(parents=True, exist_ok=True))
     return d
 
 
@@ -32,7 +34,8 @@ def _factory(server):
 def test_paths_follow_env_at_call_time(tmp_path, monkeypatch):
     monkeypatch.setenv("OGK_DATA_DIR", str(tmp_path / "x"))
     assert paths.DATA_DIR == tmp_path / "x"
-    assert paths.DB_PATH == tmp_path / "x" / "agent.db"
+    assert paths.DB_DIR == tmp_path / "x" / "db"
+    assert paths.DB_PATH == tmp_path / "x" / "db" / "agent.db"
     assert paths.LOG_DIR == tmp_path / "x" / "logs"
     assert paths.HELPER_EXE.name == "ogk-helper.exe"
 
@@ -127,9 +130,22 @@ def test_install_as_admin_installs_and_secures(monkeypatch, data_dir):
     calls = []
     monkeypatch.setattr(cli, "is_user_admin", lambda: True)
     monkeypatch.setattr(cli, "_install_service", lambda: calls.append("svc"))
-    monkeypatch.setattr(cli.acl, "secure_data_dir", lambda p: calls.append(("acl", p)))
+    monkeypatch.setattr(cli, "secure_dirs", lambda: calls.append("acl"))
     assert cli.main(["install"]) == 0
-    assert calls == ["svc", ("acl", data_dir)]
+    assert calls == ["svc", "acl"]
+
+
+def test_enroll_secures_db_dir_before_opening_db(server, pairing_code, monkeypatch):
+    seen = []
+
+    def secure():
+        seen.append(paths.DB_PATH.exists())
+        paths.DB_DIR.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(cli, "secure_dirs", secure)
+    assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
+    assert seen == [False]
+    assert paths.DB_PATH.exists()
 
 
 def test_failure_actions_structure():
@@ -313,36 +329,79 @@ def test_helper_command_dev_uses_pythonw():
 from ogk_agent import acl  # noqa: E402
 
 
-def test_acl_plan_for_dir_and_db_files(tmp_path):
+def test_acl_plan_for_dir_and_db_subdir(tmp_path):
     d = acl.entries_for(tmp_path, is_dir=True, root=tmp_path)
     assert {sid for sid, _, _ in d} == {acl.SID_SYSTEM, acl.SID_ADMINS, acl.SID_USERS}
     users = [e for e in d if e[0] == acl.SID_USERS][0]
     assert users[1] == acl.READ_EXECUTE and users[2]  # inheritable
-    for name in ("agent.db", "agent.db-wal", "agent.db-shm"):
-        f = acl.entries_for(tmp_path / name, is_dir=False, root=tmp_path)
-        assert {sid for sid, _, _ in f} == {acl.SID_SYSTEM, acl.SID_ADMINS}
+    db = acl.entries_for(tmp_path / "db", is_dir=True, root=tmp_path)
+    assert db == [(acl.SID_SYSTEM, acl.FULL, True), (acl.SID_ADMINS, acl.FULL, True)]
     assert acl.entries_for(tmp_path / "logs", is_dir=True, root=tmp_path) is None
+    assert acl.entries_for(tmp_path / "agent.db", is_dir=False, root=tmp_path) is None
+
+
+def _dacl_sids(path):
+    import win32security
+
+    sd = win32security.GetNamedSecurityInfo(
+        str(path), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION)
+    dacl = sd.GetSecurityDescriptorDacl()
+    sids = {win32security.ConvertSidToStringSid(dacl.GetAce(i)[2]) for i in range(dacl.GetAceCount())}
+    return sids, sd.GetSecurityDescriptorControl()[0]
+
+
+_USERISH = {"S-1-5-32-545", "S-1-5-4", "S-1-5-11", "S-1-1-0"}  # Users, INTERACTIVE, Auth Users, Everyone
 
 
 def test_secure_data_dir_real_on_tmp(tmp_path):
     import win32security
 
     target = tmp_path / "data"
-    target.mkdir()
-    (target / "agent.db").write_bytes(b"x")
     try:
         acl.secure_data_dir(target)
     except Exception as e:  # pragma: no cover - environment dependent
         pytest.skip(f"cannot set DACL without admin here: {e}")
+    try:
+        sids, ctl = _dacl_sids(target)
+        assert acl.SID_USERS in sids and ctl & win32security.SE_DACL_PROTECTED
+        sids, ctl = _dacl_sids(target / "db")
+        assert sids == {acl.SID_SYSTEM, acl.SID_ADMINS}
+        assert ctl & win32security.SE_DACL_PROTECTED
+        # A file SQLite creates later (e.g. agent.db-wal) must inherit no user-readable ACE.
+        # Let this test account add files through a NON-inheritable ACE, so it cannot propagate.
+        _allow_me(target / "db", inherit=False)
+        wal = target / "db" / "agent.db-wal"
+        wal.write_bytes(b"secret")
+        sids, _ = _dacl_sids(wal)
+        assert sids == {acl.SID_SYSTEM, acl.SID_ADMINS}
+        assert not sids & _USERISH
+    finally:
+        for p in (target / "db" / "agent.db-wal", target / "db", target):
+            if p.exists():
+                _grant_me_full(p)
+
+
+def _me():
+    import win32api
+    import win32security
+
+    tok = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    return win32security.GetTokenInformation(tok, win32security.TokenUser)[0]
+
+
+def _allow_me(path, inherit):
+    import ntsecuritycon as con
+    import win32security
+
     sd = win32security.GetNamedSecurityInfo(
-        str(target / "agent.db"), win32security.SE_FILE_OBJECT,
-        win32security.DACL_SECURITY_INFORMATION)
+        str(path), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION)
     dacl = sd.GetSecurityDescriptorDacl()
-    sids = {win32security.ConvertSidToStringSid(dacl.GetAce(i)[2]) for i in range(dacl.GetAceCount())}
-    assert sids == {acl.SID_SYSTEM, acl.SID_ADMINS}
-    assert sd.GetSecurityDescriptorControl()[0] & win32security.SE_DACL_PROTECTED
-    _grant_me_full(target / "agent.db")
-    _grant_me_full(target)
+    flags = (win32security.OBJECT_INHERIT_ACE | win32security.CONTAINER_INHERIT_ACE) if inherit else 0
+    dacl.AddAccessAllowedAceEx(win32security.ACL_REVISION, flags, con.FILE_ALL_ACCESS, _me())
+    win32security.SetNamedSecurityInfo(
+        str(path), win32security.SE_FILE_OBJECT,
+        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+        None, None, dacl, None)
 
 
 def _grant_me_full(path):
