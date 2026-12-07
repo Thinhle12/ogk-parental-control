@@ -40,6 +40,7 @@ _PIPE_REJECT_REMOTE_CLIENTS = 0x00000008
 _BUFFER_SIZE = 65536
 _WRITE_TIMEOUT_MS = 1000
 _JOIN_TIMEOUT_SEC = 1.5
+_CREATE_ERROR_LOG_INTERVAL_SEC = 60.0
 
 _SID_SYSTEM = "S-1-5-18"
 _SID_ADMINISTRATORS = "S-1-5-32-544"
@@ -117,6 +118,8 @@ class PipeServer:
         self._conn: _Connection | None = None
         self._threads: list[threading.Thread] = []
         self._accept_thread: threading.Thread | None = None
+        self._spare = None
+        self._last_create_error_log: float | None = None
         self._report: tuple[int, str | None, float] | None = None
         self._hello_at: float | None = None
         self._lock_ack_at: float | None = None
@@ -195,30 +198,71 @@ class PipeServer:
     def _stopped(self) -> bool:
         return win32event.WaitForSingleObject(self._stop_event, 0) == win32event.WAIT_OBJECT_0
 
-    def _accept_loop(self, handle) -> None:
-        while True:
-            if handle is None:
-                if self._stopped():
-                    return
+    def _accept_loop(self, listening) -> None:
+        """Serve connections while always holding one listening instance.
+
+        The listening handle is never closed before stop(): a rejected or failed
+        connection is disconnected and the same handle listens again, and an
+        accepted client is handed over only after a replacement instance
+        exists. So the pipe name never disappears and cannot be squatted.
+        """
+        try:
+            while not self._stopped():
                 try:
-                    handle = self._create_instance(first=False)
-                except pywintypes.error:
-                    log.exception("CreateNamedPipe failed")
-                    if win32event.WaitForSingleObject(self._stop_event, 1000) == 0:
+                    if not self._serve_one(listening):
+                        return
+                except Exception:
+                    log.exception("pipe accept loop error")
+                    self._disconnect(listening)
+                    if self._wait_stop(1.0):
                         return
                     continue
-            result = self._wait_connect(handle)
-            if result is not True:
-                win32file.CloseHandle(handle)
-                if result is False or win32event.WaitForSingleObject(self._stop_event, 100) == 0:
-                    return
-                handle = None
-                continue
-            if self._client_allowed(handle):
-                self._adopt(handle)
-            else:
-                self._reject(handle)
-            handle = None
+                if self._spare is not None:
+                    listening, self._spare = self._spare, None
+        finally:
+            win32file.CloseHandle(listening)
+
+    def _serve_one(self, listening) -> bool:
+        """Handle one connection on ``listening``; False when stopped.
+
+        Sets ``self._spare`` to the instance that should listen next when
+        ``listening`` was handed to a client.
+        """
+        result = self._wait_connect(listening)
+        if result is False:
+            return False
+        if result is None:  # client vanished before/while connecting
+            self._disconnect(listening)
+            return not self._wait_stop(0.05)
+        if not self._client_allowed(listening):
+            self._disconnect(listening)
+            return True
+        try:
+            spare = self._create_instance(first=False)
+        except pywintypes.error as exc:
+            self._log_create_failure(exc)
+            self._disconnect(listening)  # keep listening on the same handle
+            return not self._wait_stop(1.0)
+        self._adopt(listening)
+        self._spare = spare
+        return True
+
+    def _wait_stop(self, seconds: float) -> bool:
+        """Sleep up to ``seconds``; True if stop was requested."""
+        rc = win32event.WaitForSingleObject(self._stop_event, int(seconds * 1000))
+        return rc == win32event.WAIT_OBJECT_0
+
+    def _log_create_failure(self, exc: pywintypes.error) -> None:
+        now = time.monotonic()
+        if self._last_create_error_log is not None and (
+            now - self._last_create_error_log < _CREATE_ERROR_LOG_INTERVAL_SEC
+        ):
+            return
+        self._last_create_error_log = now
+        if exc.winerror == winerror.ERROR_ACCESS_DENIED:
+            log.error("CreateNamedPipe access denied: possible pipe squatting on %s", self._name)
+        else:
+            log.error("CreateNamedPipe failed: %s", exc.strerror)
 
     def _wait_connect(self, handle) -> bool | None:
         """Wait for a client: True connected, False stopped, None failed (retry)."""
@@ -229,7 +273,9 @@ class PipeServer:
         except pywintypes.error as exc:
             if exc.winerror == winerror.ERROR_PIPE_CONNECTED:
                 return True
-            log.warning("ConnectNamedPipe failed: %s", exc.strerror)
+            # ERROR_NO_DATA: the client already closed; routine, don't flood the log.
+            level = logging.DEBUG if exc.winerror == winerror.ERROR_NO_DATA else logging.WARNING
+            log.log(level, "ConnectNamedPipe failed: %s", exc.strerror)
             return None
         if rc == winerror.ERROR_PIPE_CONNECTED:
             return True
@@ -266,12 +312,12 @@ class PipeServer:
             return False
         return True
 
-    def _reject(self, handle) -> None:
+    @staticmethod
+    def _disconnect(handle) -> None:
         try:
             win32pipe.DisconnectNamedPipe(handle)
         except pywintypes.error:
             pass
-        win32file.CloseHandle(handle)
 
     def _adopt(self, handle) -> None:
         conn = _Connection(handle)
@@ -303,7 +349,8 @@ class PipeServer:
                         continue
                     self._handle_line(line)
                 if len(buf) > MAX_LINE_BYTES:
-                    log.warning("pipe line exceeds %d bytes; discarded", MAX_LINE_BYTES)
+                    if not discarding:
+                        log.warning("pipe line exceeds %d bytes; discarded", MAX_LINE_BYTES)
                     buf = b""
                     discarding = True
         except ConnectionError:

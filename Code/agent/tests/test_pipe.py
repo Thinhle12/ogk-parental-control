@@ -314,3 +314,115 @@ def test_client_refuses_server_outside_session_0(server_factory, name):
     with pytest.raises(ConnectionError):
         c.send(encode("hello", pid=1, session_id=1, helper_version="0.1"))
     c.close()
+
+
+def _watch_pipe_name(name, stop):
+    """Poll the pipe name; record any moment it can be squatted or is missing."""
+    import pywintypes
+    import win32file
+    import win32pipe
+    import winerror
+
+    problems = []
+
+    def run():
+        while not stop.is_set():
+            # A squatter's first-instance create must never succeed.
+            try:
+                h = win32pipe.CreateNamedPipe(
+                    name,
+                    win32pipe.PIPE_ACCESS_DUPLEX | 0x00080000,  # FILE_FLAG_FIRST_PIPE_INSTANCE
+                    win32pipe.PIPE_TYPE_BYTE,
+                    win32pipe.PIPE_UNLIMITED_INSTANCES,
+                    512,
+                    512,
+                    0,
+                    None,
+                )
+            except pywintypes.error:
+                pass
+            else:
+                win32file.CloseHandle(h)
+                problems.append("squatted")
+            try:
+                win32pipe.WaitNamedPipe(name, 1)
+            except pywintypes.error as exc:
+                if exc.winerror == winerror.ERROR_FILE_NOT_FOUND:
+                    problems.append("missing")
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, problems
+
+
+def _churn(name, n):
+    for _ in range(n):
+        c = PipeClient(name=name, verify_server=False)
+        c.connect(timeout_sec=3)
+        try:
+            c.send(encode("hello", pid=1, session_id=1, helper_version="0.1"))
+        except ConnectionError:
+            pass
+        c.close()
+
+
+@win_only
+@pytest.mark.parametrize("allowed", [None, Path("C:/nope.exe")], ids=["adopt", "reject"])
+def test_pipe_name_never_vanishes(server_factory, name, allowed):
+    server_factory(allowed)
+    stop = threading.Event()
+    t, problems = _watch_pipe_name(name, stop)
+    try:
+        _churn(name, 30)
+        time.sleep(0.1)
+    finally:
+        stop.set()
+        t.join(3)
+    assert problems == []
+
+
+@win_only
+def test_oversize_warning_once_per_line(server_factory, client_factory, caplog):
+    srv = server_factory(None)
+    c = client_factory()
+    c.send(b"x" * 20000 + b"\n")
+    c.send(encode("report", idle_sec=5, fg_process=None))
+    assert wait_for(lambda: srv.latest_report() is not None)
+    hits = [r for r in caplog.records if "exceeds" in r.getMessage()]
+    assert len(hits) == 1
+
+
+@win_only
+def test_create_failure_logs_squatting_rate_limited(name, caplog):
+    import pywintypes
+    import winerror
+
+    srv = PipeServer(None, name=name)
+    denied = pywintypes.error(winerror.ERROR_ACCESS_DENIED, "CreateNamedPipe", "Access is denied.")
+    srv._log_create_failure(denied)
+    srv._log_create_failure(denied)
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1
+    assert "possible pipe squatting" in errors[0].getMessage()
+
+
+@win_only
+def test_accept_loop_survives_unexpected_error(server_factory, client_factory, monkeypatch, name):
+    srv = server_factory(None)
+    calls = []
+    real = srv._client_allowed
+
+    def flaky(handle):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return real(handle)
+
+    monkeypatch.setattr(srv, "_client_allowed", flaky)
+    c1 = PipeClient(name=name, verify_server=False)
+    c1.connect(timeout_sec=3)
+    assert wait_for(lambda: calls)
+    c1.close()
+    c2 = client_factory()  # server still accepting after the error
+    c2.send(encode("report", idle_sec=6, fg_process=None))
+    assert wait_for(lambda: srv.latest_report() is not None, timeout=5)

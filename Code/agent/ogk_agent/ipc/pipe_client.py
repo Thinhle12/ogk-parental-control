@@ -146,7 +146,8 @@ class PipeClient:
                         continue
                     yield msg
                 if len(buf) > MAX_LINE_BYTES:
-                    log.warning("pipe line exceeds %d bytes; discarded", MAX_LINE_BYTES)
+                    if not discarding:
+                        log.warning("pipe line exceeds %d bytes; discarded", MAX_LINE_BYTES)
                     buf = b""
                     discarding = True
         finally:
