@@ -22,6 +22,8 @@ from ogk_agent.net.client import ApiError, NetworkError, claim, make_http
 from ogk_agent.store.repo import Device, Store
 
 SID_ADMINS = "S-1-5-32-544"
+ERROR_SERVICE_DOES_NOT_EXIST = 1060
+ERROR_SERVICE_EXISTS = 1073
 SERVICE_NAME = "OGKAgent"
 DISPLAY_NAME = "OGK Agent"
 
@@ -53,7 +55,7 @@ def local_groups(user: str) -> list[str]:
     import win32net
 
     try:
-        return list(win32net.NetUserGetLocalGroups(None, user.rsplit("\\", 1)[-1]))
+        return list(win32net.NetUserGetLocalGroups(None, user))  # a DOMAIN\user name is accepted as-is
     except pywintypes.error as e:
         raise LookupError(f"{user}: {e.strerror}") from e
 
@@ -160,7 +162,15 @@ def _cmd_install(args) -> int:
     if not is_user_admin():
         _err("install requires an elevated Administrator prompt")
         return 2
-    _install_service()
+    import pywintypes
+
+    try:
+        _install_service()
+    except pywintypes.error as e:
+        if e.winerror == ERROR_SERVICE_EXISTS:
+            _err(f"service {SERVICE_NAME} is already installed; run 'ogk-agent uninstall' first")
+            return 2
+        raise
     secure_dirs()
     print(f"service {SERVICE_NAME} installed (automatic start, restart on failure)")
     return 0
@@ -170,12 +180,23 @@ def _cmd_uninstall(args) -> int:
     if not is_user_admin():
         _err("uninstall requires an elevated Administrator prompt")
         return 2
-    _uninstall_service()
+    import pywintypes
+
+    try:
+        _uninstall_service()
+    except pywintypes.error as e:
+        if e.winerror == ERROR_SERVICE_DOES_NOT_EXIST:
+            _err(f"service {SERVICE_NAME} is not installed")
+            return 2
+        raise
     print(f"service {SERVICE_NAME} removed")
     return 0
 
 
 def _cmd_enroll(args, http_factory) -> int:
+    if not is_user_admin():
+        _err("enroll requires an elevated Administrator prompt")
+        return 2
     try:
         groups = local_groups(args.windows_user)
     except LookupError as e:
@@ -196,15 +217,17 @@ def _cmd_enroll(args, http_factory) -> int:
     except NetworkError as e:
         _err(f"cannot reach server: {e}")
         return 3
+    finally:
+        http.close()
     if args.server_pubkey is not None and args.server_pubkey != res.server_public_key:
         _err("server public key does not match --server-pubkey; nothing saved")
         return 3
     try:
         secure_dirs()  # before the DB (and its -wal) is created
     except Exception as e:  # noqa: BLE001
-        if not paths.DB_DIR.is_dir():
-            _err(f"cannot create {paths.DB_DIR} ({e}); run from an elevated Administrator prompt")
-            return 2
+        # Never write tokens into a folder whose DACL may not be locked down.
+        _err(f"cannot secure {paths.DB_DIR} ({e}); nothing saved")
+        return 2
     Store(paths.DB_PATH).save_device(Device(
         args.server, ca, res.device_id, res.child_id, res.access_token, res.refresh_token,
         res.access_expires_at, res.server_public_key, datetime.now(timezone.utc), "enrolled",

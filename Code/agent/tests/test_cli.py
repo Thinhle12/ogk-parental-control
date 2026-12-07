@@ -11,12 +11,15 @@ from ogk_agent.service.engine import SessionInfo
 from ogk_agent.store.repo import Store
 
 
+_REAL_LOCAL_GROUPS = cli.local_groups
+
+
 @pytest.fixture(autouse=True)
 def data_dir(tmp_path, monkeypatch):
     d = tmp_path / "ogkdata"
     monkeypatch.setenv("OGK_DATA_DIR", str(d))
     monkeypatch.setattr(cli, "local_groups", lambda user: ["Users"])
-    monkeypatch.setattr(cli, "is_user_admin", lambda: False)
+    monkeypatch.setattr(cli, "is_user_admin", lambda: True)  # enroll/install run elevated
     # Real DACLs would lock the test user out of its own tmp dir; covered by the acl tests.
     monkeypatch.setattr(cli, "secure_dirs", lambda: paths.DB_DIR.mkdir(parents=True, exist_ok=True))
     return d
@@ -59,6 +62,85 @@ def test_enroll_rejects_pubkey_mismatch(server, pairing_code, data_dir):
                   http_factory=_factory(server))
     assert rc == 3
     assert not paths.DB_PATH.exists() or Store(paths.DB_PATH).get_device() is None
+
+
+class _ClosingHttp:
+    def __init__(self, inner):
+        self._inner = inner
+        self.closed = False
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def close(self):
+        self.closed = True
+
+
+def test_enroll_requires_admin(server, pairing_code, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "is_user_admin", lambda: False)
+    called = []
+    rc = cli.main(_enroll_argv(pairing_code), http_factory=lambda u, c: called.append(1))
+    assert rc == 2 and called == []
+    assert "administrator" in capsys.readouterr().err.lower()
+    assert not paths.DB_PATH.exists()
+
+
+def test_enroll_secure_failure_saves_nothing(server, pairing_code, monkeypatch, capsys):
+    def fail():
+        paths.DB_DIR.mkdir(parents=True, exist_ok=True)  # like the real one: mkdir, then DACL fails
+        raise OSError("access denied")
+
+    monkeypatch.setattr(cli, "secure_dirs", fail)
+    rc = cli.main(_enroll_argv(pairing_code), http_factory=_factory(server))
+    assert rc == 2
+    assert not paths.DB_PATH.exists()
+    assert "access denied" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("pubkey", [None, "AAAA"])
+def test_enroll_closes_http_client(server, pairing_code, pubkey):
+    holder = []
+
+    def factory(url, ca):
+        holder.append(_ClosingHttp(server))
+        return holder[0]
+
+    extra = () if pubkey is None else ("--server-pubkey", pubkey)
+    cli.main(_enroll_argv(pairing_code, *extra), http_factory=factory)
+    assert holder[0].closed
+
+
+def test_local_groups_passes_full_account_name(monkeypatch):
+    import win32net
+
+    seen = []
+    monkeypatch.setattr(win32net, "NetUserGetLocalGroups",
+                        lambda server, user, *a: seen.append(user) or ["Users"])
+    # cli.local_groups is stubbed by the autouse fixture; call the real one.
+    assert _REAL_LOCAL_GROUPS(r"PC1\kid") == ["Users"]
+    assert seen == [r"PC1\kid"]
+
+
+def test_install_already_installed_exit_2(monkeypatch, capsys):
+    import pywintypes
+
+    def exists():
+        raise pywintypes.error(1073, "CreateService", "The specified service already exists.")
+
+    monkeypatch.setattr(cli, "_install_service", exists)
+    assert cli.main(["install"]) == 2
+    assert "already installed" in capsys.readouterr().err
+
+
+def test_uninstall_not_installed_exit_2(monkeypatch, capsys):
+    import pywintypes
+
+    def missing():
+        raise pywintypes.error(1060, "OpenService", "The specified service does not exist.")
+
+    monkeypatch.setattr(cli, "_uninstall_service", missing)
+    assert cli.main(["uninstall"]) == 2
+    assert "not installed" in capsys.readouterr().err
 
 
 def test_enroll_rejects_admin_user(server, pairing_code, monkeypatch):
@@ -119,6 +201,7 @@ def test_bad_arguments_exit_2(capsys):
 
 def test_install_requires_admin(monkeypatch, capsys):
     called = []
+    monkeypatch.setattr(cli, "is_user_admin", lambda: False)
     monkeypatch.setattr(cli, "_install_service", lambda: called.append(1))
     assert cli.main(["install"]) == 2
     assert cli.main(["uninstall"]) == 2
@@ -315,6 +398,64 @@ def test_helper_process_dacl_denies_terminate_to_user():
     user = masks["S-1-5-21-1-2-3-1001"]
     assert user == session_mod.PROCESS_QUERY_LIMITED_INFORMATION | con.SYNCHRONIZE
     assert not user & con.PROCESS_TERMINATE
+
+
+def _no_token(monkeypatch):
+    import pywintypes
+
+    def fail(sid):
+        raise pywintypes.error(1314, "WTSQueryUserToken", "A required privilege is not held.")
+
+    monkeypatch.setattr(session_mod.win32ts, "WTSQueryUserToken", fail)
+    started = []
+    monkeypatch.setattr(session_mod.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
+    return started
+
+
+def test_launch_helper_fallback_only_in_dev(monkeypatch):
+    started = _no_token(monkeypatch)
+    session_mod.WtsSessions("kid", dev=True).launch_helper(1)
+    assert started == [session_mod.helper_command(frozen=False)]
+
+
+def test_launch_helper_no_fallback_in_service(monkeypatch, caplog):
+    started = _no_token(monkeypatch)
+    session_mod.WtsSessions("kid").launch_helper(1)  # default: not dev
+    assert started == []
+    assert any(r.levelname == "ERROR" for r in caplog.records)
+
+
+def test_launch_helper_no_fallback_when_frozen_even_in_dev(monkeypatch):
+    started = _no_token(monkeypatch)
+    monkeypatch.setattr(session_mod.sys, "frozen", True, raising=False)
+    session_mod.WtsSessions("kid", dev=True).launch_helper(1)
+    assert started == []
+
+
+def test_sync_loop_clears_wake_before_running():
+    stop = threading.Event()
+    wake = threading.Event()
+    seen = []
+
+    class S:
+        def run_once(self):
+            seen.append(wake.is_set())
+            if len(seen) == 1:
+                wake.set()  # a lock ack arriving during the sync must trigger another run
+            else:
+                stop.set()
+                wake.set()
+
+            class O:
+                revoked = unenrolled = False
+            return O()
+
+    wake.set()
+    t = threading.Thread(target=service_main._sync_loop, args=(S(), stop, wake))
+    t.start()
+    t.join(5)
+    assert not t.is_alive()
+    assert seen == [False, False]
 
 
 def test_helper_command_dev_uses_pythonw():

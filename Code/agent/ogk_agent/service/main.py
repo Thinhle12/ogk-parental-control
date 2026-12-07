@@ -86,6 +86,7 @@ def _wait_for_device(stop: threading.Event, wait_sec: float):
 
 def _sync_loop(syncer: Syncer, stop: threading.Event, wake: threading.Event) -> None:
     while not stop.is_set():
+        wake.clear()  # a wake-up that arrives during run_once triggers the next run at once
         try:
             out = syncer.run_once()
             if out.revoked or out.unenrolled:
@@ -93,7 +94,6 @@ def _sync_loop(syncer: Syncer, stop: threading.Event, wake: threading.Event) -> 
         except Exception:  # noqa: BLE001
             log.exception("sync failed")
         wake.wait(SYNC_SEC)
-        wake.clear()
 
 
 def run_agent(
@@ -127,7 +127,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
     pipe = PipeServer(None if dev else paths.HELPER_EXE)
     if not start_pipe(pipe, stop):
         return
-    sessions = WtsSessions(device.windows_user)
+    sessions = WtsSessions(device.windows_user, dev=dev)
     if on_sessions is not None:
         on_sessions(sessions)
     engine = AgentEngine(store, tclock, clock, sessions, pipe)

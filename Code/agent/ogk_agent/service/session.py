@@ -68,8 +68,9 @@ def helper_command(frozen: bool | None = None) -> list[str]:
 class WtsSessions:
     """``SessionSource`` backed by the WTS API; lock state comes from SCM session-change events."""
 
-    def __init__(self, windows_user: str):
+    def __init__(self, windows_user: str, dev: bool = False):
         self._user = windows_user
+        self._dev = dev
         self._lock = threading.Lock()
         self._locked: dict[int, bool] = {}
 
@@ -110,9 +111,15 @@ class WtsSessions:
         try:
             token = win32ts.WTSQueryUserToken(session_id)
         except win32api.error as e:
-            log.warning("WTSQueryUserToken(%s) failed (%s); launching helper in the current "
-                        "session (dev only)", session_id, e.strerror)
-            subprocess.Popen(cmd, close_fds=True)
+            # Never fall back under the real service: a helper started as SYSTEM in session 0
+            # would pass the pipe's exe check and could ack locks nobody saw.
+            if self._dev and not getattr(sys, "frozen", False):
+                log.warning("WTSQueryUserToken(%s) failed (%s); launching helper in the current "
+                            "session (dev only)", session_id, e.strerror)
+                subprocess.Popen(cmd, close_fds=True)
+            else:
+                log.error("WTSQueryUserToken(%s) failed (%s); helper not launched",
+                          session_id, e.strerror)
             return
         try:
             user_sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
