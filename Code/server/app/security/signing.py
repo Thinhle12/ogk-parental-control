@@ -1,6 +1,5 @@
 import base64
 import binascii
-import logging
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -11,31 +10,18 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from app.config import Settings
-
-log = logging.getLogger("ogk.signing")
+from app.security.keyfile import load_or_create_key
 
 
 def load_private_key(settings: Settings) -> Ed25519PrivateKey:
-    """Load the signing key: env/b64 first, then key file (generated if missing).
+    """Load the signing key: env/b64 first, then key file (generated if missing, DPAPI-protected on Windows).
 
-    This is the single plug-in point for a protected key store (e.g. DPAPI) later.
+    Raises KeyUnreadable if the key file exists but cannot be read; the file is never overwritten.
     """
-    if settings.signing_key_b64:
-        return Ed25519PrivateKey.from_private_bytes(base64.b64decode(settings.signing_key_b64))
-    path = Path(settings.signing_key_file)
-    if path.exists():
-        return Ed25519PrivateKey.from_private_bytes(base64.b64decode(path.read_text().strip()))
-    priv = Ed25519PrivateKey.generate()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    raw = priv.private_bytes(
-        serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()
+    raw = load_or_create_key(
+        settings.signing_key_b64, Path(settings.signing_key_file), 32, label="policy signing key"
     )
-    path.write_text(base64.b64encode(raw).decode("ascii"))
-    log.warning(
-        "Generated a NEW policy signing key at %s. Back it up: agents pin its public key, and losing it "
-        "invalidates every enrolled agent.", path.resolve(),
-    )
-    return priv
+    return Ed25519PrivateKey.from_private_bytes(raw)
 
 
 def public_key_b64(priv: Ed25519PrivateKey) -> str:
