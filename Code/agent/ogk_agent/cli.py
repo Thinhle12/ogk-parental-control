@@ -1,0 +1,298 @@
+"""``ogk-agent`` command line: install/uninstall, enroll, run-console, status.
+
+Exit codes: 0 OK, 2 bad arguments / not allowed, 3 rejected by the server.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import signal
+import sys
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+import httpx
+
+from ogk_agent import acl, paths
+from ogk_agent.core.clock import LOCAL_TZ
+from ogk_agent.net.client import ApiError, NetworkError, claim, make_http
+from ogk_agent.store.repo import Device, Store
+
+SID_ADMINS = "S-1-5-32-544"
+SERVICE_NAME = "OGKAgent"
+DISPLAY_NAME = "OGK Agent"
+
+
+class _ArgError(Exception):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):  # never sys.exit from inside main()
+        self.print_usage(sys.stderr)
+        raise _ArgError(message)
+
+
+# ---- OS helpers (patched in tests) -------------------------------------
+
+def is_user_admin() -> bool:
+    import ctypes
+
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def local_groups(user: str) -> list[str]:
+    """Local groups of ``user`` (direct and indirect). LookupError if the account is unknown."""
+    import pywintypes
+    import win32net
+
+    try:
+        return list(win32net.NetUserGetLocalGroups(None, user.rsplit("\\", 1)[-1]))
+    except pywintypes.error as e:
+        raise LookupError(f"{user}: {e.strerror}") from e
+
+
+def admin_group_name() -> str:
+    import win32security
+
+    try:
+        sid = win32security.ConvertStringSidToSid(SID_ADMINS)
+        return win32security.LookupAccountSid(None, sid)[0]
+    except Exception:  # noqa: BLE001
+        return "Administrators"
+
+
+def is_admin_group_member(groups: list[str], admin_name: str | None = None) -> bool:
+    names = {"administrators", (admin_name or admin_group_name()).casefold()}
+    return any(g.casefold() in names for g in groups)
+
+
+def machine_guid() -> str:
+    import winreg
+
+    with winreg.OpenKey(
+        winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+        winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+    ) as k:
+        return str(winreg.QueryValueEx(k, "MachineGuid")[0])
+
+
+def fingerprint() -> str:
+    raw = machine_guid() + os.environ.get("COMPUTERNAME", "")
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def failure_actions() -> dict:
+    """SERVICE_CONFIG_FAILURE_ACTIONS: restart after 5 s on the 1st, 2nd and later failures."""
+    import win32service
+
+    return {
+        "ResetPeriod": 86400,
+        "RebootMsg": "",
+        "Command": "",
+        "Actions": [(win32service.SC_ACTION_RESTART, 5000)] * 3,
+    }
+
+
+def _install_service() -> None:
+    import win32service
+    import win32serviceutil
+
+    from ogk_agent.service.winsvc import DESCRIPTION, OgkService
+
+    if getattr(sys, "frozen", False):
+        win32serviceutil.InstallService(
+            None, SERVICE_NAME, DISPLAY_NAME, startType=win32service.SERVICE_AUTO_START,
+            exeName=f'"{sys.executable}"', description=DESCRIPTION,
+        )
+    else:
+        win32serviceutil.InstallService(
+            win32serviceutil.GetServiceClassString(OgkService), SERVICE_NAME, DISPLAY_NAME,
+            startType=win32service.SERVICE_AUTO_START, description=DESCRIPTION,
+        )
+    scm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_ALL_ACCESS)
+    try:
+        hs = win32service.OpenService(scm, SERVICE_NAME, win32service.SERVICE_ALL_ACCESS)
+        try:
+            win32service.ChangeServiceConfig2(
+                hs, win32service.SERVICE_CONFIG_FAILURE_ACTIONS, failure_actions()
+            )
+            # Also restart when run_agent exits with a non-zero code.
+            win32service.ChangeServiceConfig2(
+                hs, win32service.SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, True
+            )
+        finally:
+            win32service.CloseServiceHandle(hs)
+    finally:
+        win32service.CloseServiceHandle(scm)
+
+
+def _uninstall_service() -> None:
+    import pywintypes
+    import win32serviceutil
+
+    try:
+        win32serviceutil.StopService(SERVICE_NAME)
+        win32serviceutil.WaitForServiceStatus(SERVICE_NAME, 1, 30)  # SERVICE_STOPPED
+    except pywintypes.error:
+        pass  # not running
+    win32serviceutil.RemoveService(SERVICE_NAME)
+
+
+# ---- commands -----------------------------------------------------------
+
+def _err(msg: str) -> None:
+    print(f"error: {msg}", file=sys.stderr)
+
+
+def _cmd_install(args) -> int:
+    if not is_user_admin():
+        _err("install requires an elevated Administrator prompt")
+        return 2
+    _install_service()
+    acl.secure_data_dir(paths.DATA_DIR)
+    print(f"service {SERVICE_NAME} installed (automatic start, restart on failure)")
+    return 0
+
+
+def _cmd_uninstall(args) -> int:
+    if not is_user_admin():
+        _err("uninstall requires an elevated Administrator prompt")
+        return 2
+    _uninstall_service()
+    print(f"service {SERVICE_NAME} removed")
+    return 0
+
+
+def _cmd_enroll(args, http_factory) -> int:
+    try:
+        groups = local_groups(args.windows_user)
+    except LookupError as e:
+        _err(f"unknown Windows user: {e}")
+        return 2
+    if is_admin_group_member(groups):
+        _err(f"{args.windows_user} is a local Administrator; use a standard account for the child")
+        return 2
+    ca = str(Path(args.ca).resolve()) if args.ca else None
+    http = http_factory(args.server, ca)
+    try:
+        res = claim(http, args.code, fingerprint(),
+                    args.device_name or os.environ.get("COMPUTERNAME", "PC"),
+                    args.child_name, args.birth_year)
+    except ApiError as e:
+        _err(f"server rejected enrollment: {e.error_code or e.status}")
+        return 3
+    except NetworkError as e:
+        _err(f"cannot reach server: {e}")
+        return 3
+    if args.server_pubkey is not None and args.server_pubkey != res.server_public_key:
+        _err("server public key does not match --server-pubkey; nothing saved")
+        return 3
+    Store(paths.DB_PATH).save_device(Device(
+        args.server, ca, res.device_id, res.child_id, res.access_token, res.refresh_token,
+        res.access_expires_at, res.server_public_key, datetime.now(timezone.utc), "enrolled",
+        args.windows_user,
+    ))
+    print(f"enrolled: device_id={res.device_id} child_id={res.child_id}")
+    return 0
+
+
+def _cmd_run_console(args, http_factory) -> int:
+    from ogk_agent.service.main import run_agent
+
+    stop = threading.Event()
+    previous = signal.signal(signal.SIGINT, lambda *_: stop.set())
+    try:
+        run_agent(stop, dev=args.dev, http_factory=http_factory)
+    except SystemExit as e:
+        return int(e.code or 0)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    return 0
+
+
+def _cmd_status(args) -> int:
+    if not paths.DB_PATH.exists():
+        print("device: not enrolled")
+        return 0
+    store = Store(paths.DB_PATH)
+    dev = store.get_device()
+    if dev is None:
+        print("device: not enrolled")
+        return 0
+    policy = store.get_policy()
+    usage = store.get_usage(datetime.now(LOCAL_TZ).date())
+    print(f"device state: {dev.state}")
+    print(f"device_id: {dev.device_id}  child_id: {dev.child_id}")
+    print(f"windows_user: {dev.windows_user}")
+    print(f"server_url: {dev.server_url}")
+    print(f"policy version: {policy.version if policy else 'none'}")
+    print(f"used today: {int(usage.used_sec // 60)} min")
+    print(f"queued events: {len(store.peek_events(1_000_000))}")
+    print(f"last_successful_sync_at: {store.get_state('last_successful_sync_at') or 'never'}")
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = _Parser(prog="ogk-agent", description="OGK agent")
+    sub = p.add_subparsers(dest="command", parser_class=_Parser)
+    sub.add_parser("install", help="install the Windows service (Administrator)")
+    sub.add_parser("uninstall", help="stop and remove the Windows service (Administrator)")
+    e = sub.add_parser("enroll", help="pair this PC with the server")
+    e.add_argument("--server", required=True)
+    e.add_argument("--code", required=True)
+    e.add_argument("--windows-user", required=True)
+    e.add_argument("--ca")
+    e.add_argument("--device-name")
+    e.add_argument("--child-name")
+    e.add_argument("--birth-year", type=int)
+    e.add_argument("--server-pubkey")
+    r = sub.add_parser("run-console", help="run the agent in this console")
+    r.add_argument("--dev", action="store_true", help="no helper-exe check on the pipe")
+    sub.add_parser("status", help="show local state (never tokens)")
+    return p
+
+
+def main(
+    argv: list[str] | None = None,
+    http_factory: Callable[[str, str | None], httpx.Client] = make_http,
+) -> int:
+    try:
+        args = _parser().parse_args(argv)
+    except _ArgError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except SystemExit as e:  # --help
+        return int(e.code or 0)
+    if args.command is None:
+        _parser().print_usage(sys.stderr)
+        return 2
+    if args.command == "install":
+        return _cmd_install(args)
+    if args.command == "uninstall":
+        return _cmd_uninstall(args)
+    if args.command == "enroll":
+        return _cmd_enroll(args, http_factory)
+    if args.command == "run-console":
+        return _cmd_run_console(args, http_factory)
+    return _cmd_status(args)
+
+
+def entry() -> None:
+    """Process entry: the SCM starts the frozen exe with no arguments to host the service."""
+    if getattr(sys, "frozen", False) and len(sys.argv) == 1:
+        from ogk_agent.service.winsvc import dispatch
+
+        dispatch()
+        return
+    sys.exit(main())
+
+
+if __name__ == "__main__":
+    entry()
