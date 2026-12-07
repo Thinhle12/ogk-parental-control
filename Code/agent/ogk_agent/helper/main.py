@@ -510,6 +510,9 @@ def _main() -> None:
     code = 1
     try:
         code = run(exit_watchdog_sec=EXIT_WATCHDOG_SEC)
+    except BaseException:
+        log.exception("helper crashed")
+        raise
     finally:
         logging.shutdown()
         # pystray's message-loop thread is not a daemon: never wait for it.

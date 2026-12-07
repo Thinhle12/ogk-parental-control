@@ -1,6 +1,7 @@
 """Trusted clock: immune to wall-clock changes once anchored."""
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -34,49 +35,57 @@ class ClockAnchor:
 
 
 class TrustedClock:
+    """Thread-safe: ``sync()`` runs on the sync thread while the tick thread calls
+    ``now()``. The (server_time, monotonic_at_sync) pair is one immutable tuple that
+    is swapped atomically, and the mutable fields are guarded by a lock."""
+
     def __init__(self, clock: Clock, boot_id: str, anchor: ClockAnchor | None):
         self._clock = clock
+        self._lock = threading.Lock()
         self._boot_id = boot_id
         mono = clock.monotonic()
         wall = clock.wall()
         self._offset = (wall - _EPOCH).total_seconds() - mono
         self.has_server_sync = False
         if anchor is not None and anchor.boot_id == boot_id and mono >= anchor.monotonic_at_sync:
-            self._server_time = anchor.server_time
-            self._mono_at_sync = anchor.monotonic_at_sync
+            self._base = (anchor.server_time, anchor.monotonic_at_sync)
             self._last_trusted = anchor.last_trusted_now
             self.has_server_sync = True
         else:
             base = wall
             if anchor is not None:
                 base = max(wall, anchor.last_trusted_now)
-            self._server_time = base
-            self._mono_at_sync = mono
+            self._base = (base, mono)
             self._last_trusted = base
 
     def now(self) -> datetime:
-        t = self._server_time + timedelta(seconds=self._clock.monotonic() - self._mono_at_sync)
-        if t > self._last_trusted:
-            self._last_trusted = t
+        server_time, mono_at_sync = self._base  # one consistent snapshot
+        t = server_time + timedelta(seconds=self._clock.monotonic() - mono_at_sync)
+        with self._lock:
+            if self._base[1] == mono_at_sync and t > self._last_trusted:
+                self._last_trusted = t
         return t
 
     def local_now(self) -> datetime:
         return self.now().astimezone(LOCAL_TZ)
 
     def sync(self, server_time: datetime) -> None:
-        self._server_time = server_time
-        self._mono_at_sync = self._clock.monotonic()
-        self._last_trusted = server_time
-        self.has_server_sync = True
+        mono = self._clock.monotonic()
+        with self._lock:
+            self._base = (server_time, mono)
+            self._last_trusted = server_time
+            self.has_server_sync = True
 
     def anchor(self) -> ClockAnchor:
-        return ClockAnchor(self._server_time, self._mono_at_sync, self._boot_id, self.now())
+        server_time, mono_at_sync = self._base
+        return ClockAnchor(server_time, mono_at_sync, self._boot_id, self.now())
 
     def check_wall_jump(self) -> bool:
         offset = (self._clock.wall() - _EPOCH).total_seconds() - self._clock.monotonic()
-        jumped = abs(offset - self._offset) > JUMP_THRESHOLD_SEC
-        if jumped:
-            self._offset = offset
+        with self._lock:
+            jumped = abs(offset - self._offset) > JUMP_THRESHOLD_SEC
+            if jumped:
+                self._offset = offset
         return jumped
 
 

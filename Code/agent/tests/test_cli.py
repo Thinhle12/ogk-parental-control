@@ -277,7 +277,14 @@ class FakeSessions:
 def test_run_console_one_tick(server, pairing_code, monkeypatch):
     assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
     pipes = []
-    monkeypatch.setattr(service_main, "PipeServer", lambda allowed: pipes.append(FakePipe()) or pipes[-1])
+    pipe_kwargs = []
+
+    def make_pipe(allowed, **kw):
+        pipe_kwargs.append(kw)
+        pipes.append(FakePipe())
+        return pipes[-1]
+
+    monkeypatch.setattr(service_main, "PipeServer", make_pipe)
     monkeypatch.setattr(service_main, "WtsSessions", FakeSessions)
     monkeypatch.setattr(service_main, "TICK_SEC", 0.05)
     ticks = []
@@ -296,11 +303,13 @@ def test_run_console_one_tick(server, pairing_code, monkeypatch):
     assert len(ticks) >= 2
     assert pipes[0].started and pipes[0].stopped
     assert any(b'"shutdown"' in m for m in pipes[0].sent)
+    # M1: the pipe checks clients against the child's current console session
+    assert pipe_kwargs[0]["expected_session"]() == 1
 
 
 def test_run_agent_exits_after_60_consecutive_tick_failures(server, pairing_code, monkeypatch):
     assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
-    monkeypatch.setattr(service_main, "PipeServer", lambda allowed: FakePipe())
+    monkeypatch.setattr(service_main, "PipeServer", lambda allowed, **kw: FakePipe())
     monkeypatch.setattr(service_main, "WtsSessions", FakeSessions)
     monkeypatch.setattr(service_main, "TICK_SEC", 0.001)
     n = []

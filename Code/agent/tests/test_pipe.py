@@ -426,3 +426,57 @@ def test_accept_loop_survives_unexpected_error(server_factory, client_factory, m
     c2 = client_factory()  # server still accepting after the error
     c2.send(encode("report", idle_sec=6, fg_process=None))
     assert wait_for(lambda: srv.latest_report() is not None, timeout=5)
+
+
+def test_session_matches_pure():
+    # M1
+    from ogk_agent.ipc.pipe_server import session_matches
+
+    assert session_matches(client_session=2, expected=None)
+    assert session_matches(client_session=2, expected=2)
+    assert not session_matches(client_session=1, expected=2)
+    assert not session_matches(client_session=None, expected=2)
+
+
+@win_only
+def test_pipe_rejects_client_from_other_session(name):
+    # M1: right exe, but the client runs outside the child's console session.
+    srv = PipeServer(Path(psutil.Process().exe()), name=name, expected_session=lambda: 999_999)
+    srv.start()
+    c = PipeClient(name=name, verify_server=False)
+    try:
+        c.connect(timeout_sec=3)
+        try:
+            c.send(encode("hello", pid=os.getpid(), session_id=1, helper_version="0.1"))
+            c.send(encode("report", idle_sec=1, fg_process="x.exe"))
+        except ConnectionError:
+            pass
+        done = threading.Event()
+
+        def drain():
+            for _ in c.messages():
+                pass
+            done.set()
+
+        threading.Thread(target=drain, daemon=True).start()
+        assert done.wait(3), "server should drop a client from another session"
+        assert srv.latest_report() is None
+        assert srv.hello_received_at is None
+    finally:
+        c.close()
+        srv.stop()
+
+
+@win_only
+def test_pipe_accepts_client_in_expected_session(client_factory, name):
+    import win32ts
+
+    mine = win32ts.ProcessIdToSessionId(os.getpid())
+    srv = PipeServer(Path(psutil.Process().exe()), name=name, expected_session=lambda: mine)
+    srv.start()
+    try:
+        c = client_factory()
+        c.send(encode("report", idle_sec=9, fg_process=None))
+        assert wait_for(lambda: srv.latest_report() is not None)
+    finally:
+        srv.stop()

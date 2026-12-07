@@ -82,10 +82,16 @@ class AgentEngine:
         self._last_hello: float | None = None
         self._hello_seen = False
         self._last_launch: float | None = None
-        self._first_tick = True
         self._prev_session_id: int | None = None
+        # Latched when a session appears (and at construction); consumed by the
+        # first *enforcing* step, which may come later than the session itself
+        # (helper cold start): login rules (no grace) apply to that step.
+        self._start_pending = True
         self._last: Decision | None = None
         self._lock_started: float | None = None
+        # Lock episode waiting for the first hello of the session's helper
+        # before the 5 s lock_shown timer may start.
+        self._awaiting_hello = False
         self._disconnected = False
         self._policy_version: int | None = None
         self._rules: PolicyRules | None = None
@@ -117,7 +123,8 @@ class AgentEngine:
 
         # Helper liveness.
         hello = link.hello_received_at
-        if hello is not None and hello != self._last_hello:
+        new_hello = hello is not None and hello != self._last_hello
+        if new_hello:
             self._last_hello = hello
             self._hello_seen = True
             self._health.on_hello(mono)
@@ -129,15 +136,18 @@ class AgentEngine:
 
         info = self._sessions.child_session()
         sid = None if info is None else info.session_id
-        just_started = info is not None and (self._first_tick or sid != self._prev_session_id)
-        self._first_tick = False
+        if info is not None and sid != self._prev_session_id:
+            self._start_pending = True
         self._prev_session_id = sid
 
         if info is None:
             self._close_app()
             self._lock_started = None
+            self._awaiting_hello = False
             self._maybe_save_anchor(mono)
-            return Decision(Mode.NOT_ENFORCING, None, None, None, None, False)
+            d = Decision(Mode.NOT_ENFORCING, None, None, None, None, False)
+            self._last = d  # status() must not report a stale "locked"
+            return d
 
         if not alive:
             self._maybe_launch(info.session_id, mono)
@@ -166,6 +176,9 @@ class AgentEngine:
             and self._health.tray_ok(mono)
             and self._hello_seen
         )
+        just_started = self._start_pending and can_enforce
+        if just_started:
+            self._start_pending = False
         d = self._enforcer.step(Inputs(
             now_local=now_local,
             rules=rules,
@@ -199,7 +212,7 @@ class AgentEngine:
             next_allowed_at=None if d.next_allowed_at is None else d.next_allowed_at.isoformat(),
         ))
 
-        self._check_lock_ack(d, just_started, info.session_id, mono)
+        self._check_lock_ack(d, just_started, new_hello, alive, info.session_id, mono)
         self._maybe_save_anchor(mono)
         return d
 
@@ -240,14 +253,32 @@ class AgentEngine:
         else:
             self._store.add_used(now_local.date(), dt)
 
-    def _check_lock_ack(self, d: Decision, just_started: bool, sid: int, mono: float) -> None:
+    def _check_lock_ack(
+        self, d: Decision, just_started: bool, new_hello: bool, alive: bool, sid: int, mono: float
+    ) -> None:
         if d.mode != Mode.LOCKED:
             self._lock_started = None
+            self._awaiting_hello = False
             return
-        if d.newly_locked or just_started or self._lock_started is None:
-            self._lock_started = mono
+        episode_start = d.newly_locked or just_started or (
+            self._lock_started is None and not self._awaiting_hello
+        )
+        if episode_start:
             self._disconnected = False
-        if self._disconnected or mono - self._lock_started < LOCK_ACK_TIMEOUT_SEC:
+            if just_started or not alive:
+                # The session's helper may not exist yet (login / cold start):
+                # the 5 s timer starts at its first hello, so the overlay can show why.
+                self._awaiting_hello = True
+                self._lock_started = None
+            else:
+                self._lock_started = mono
+        if new_hello:
+            # First hello of this episode, or a relaunched helper: it gets 5 s
+            # from its hello (or from the episode start, if that is later) to ack.
+            self._awaiting_hello = False
+            self._lock_started = mono if episode_start else self._last_hello
+            self._disconnected = False
+        if self._awaiting_hello or self._disconnected or mono - self._lock_started < LOCK_ACK_TIMEOUT_SEC:
             return
         ack = self._link.lock_ack_at
         if ack is None or ack < self._lock_started:

@@ -108,8 +108,9 @@ def test_apply_command_events(store, tclock):
     now = tclock.local_now()
     evs = apply_command(store, PendingCommand(1, "extend_minutes", {"minutes": 15}), now)
     assert [(e.type, e.subject) for e in evs] == [(EventType.override_granted, "extend:15")]
-    evs = apply_command(store, PendingCommand(2, "lock_now", {}), now)
-    assert [(e.type, e.subject) for e in evs] == [(EventType.locked, "remote")]
+    # The engine's LOCKED transition is the one canonical `locked` event (I4).
+    assert apply_command(store, PendingCommand(2, "lock_now", {}), now) == []
+    assert store.get_state("remote_lock") == "1"
     assert apply_command(store, PendingCommand(3, "erase_cache", {}), now) == []
     assert apply_command(store, PendingCommand(4, "weird", {}), now) == []
 
@@ -161,7 +162,25 @@ def test_ack_failure_does_not_stop_processing(syncer, store, api, tclock, monkey
     assert store.get_usage(tclock.local_now().date()).bonus_sec == 120
 
 
-@pytest.mark.parametrize("payload", [{}, {"minutes": "15"}, {"minutes": 0}, {"minutes": -5}, {"minutes": True}, None])
+def test_ack_api_error_does_not_stop_processing(syncer, store, api, tclock, monkeypatch):
+    # M2
+    from ogk_agent.net.client import ApiError, HeartbeatResult
+
+    cmds = [PendingCommand(1, "extend_minutes", {"minutes": 1}), PendingCommand(2, "extend_minutes", {"minutes": 1})]
+    monkeypatch.setattr(api, "heartbeat", lambda v, u, s: HeartbeatResult(False, cmds))
+    calls = []
+
+    def bad(cid):
+        calls.append(cid)
+        raise ApiError(404, "not_found")
+
+    monkeypatch.setattr(api, "ack", bad)
+    assert syncer.run_once().ok
+    assert calls == [1, 2]
+    assert store.get_usage(tclock.local_now().date()).bonus_sec == 120
+
+
+@pytest.mark.parametrize("payload",[{}, {"minutes": "15"}, {"minutes": 0}, {"minutes": -5}, {"minutes": True}, None])
 def test_extend_invalid_payload_ignored(store, tclock, payload):
     now = tclock.local_now()
     assert apply_command(store, PendingCommand(1, "extend_minutes", payload), now) == []

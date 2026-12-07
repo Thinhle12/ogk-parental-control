@@ -11,7 +11,7 @@ from ogk_shared.enums import EventType
 from ogk_agent.core.clock import TrustedClock
 from ogk_agent.core.usage import EventDraft
 from ogk_agent.net.client import (
-    ApiClient, BatchRejected, DeviceRevoked, NetworkError, PendingCommand, Unenrolled,
+    ApiClient, ApiError, BatchRejected, DeviceRevoked, NetworkError, PendingCommand, Unenrolled,
 )
 from ogk_agent.net.policy_verify import PolicyRejected, verify_and_parse
 from ogk_agent.store.repo import Store, StoredPolicy
@@ -35,7 +35,8 @@ def apply_command(store: Store, cmd: PendingCommand, local_now: datetime) -> lis
     if cmd.type == "lock_now":
         store.set_state("remote_lock", "1")
         store.set_override(today, None)
-        return [EventDraft(EventType.locked, local_now, "remote")]
+        # No event here: the engine's LOCKED transition emits the one `locked` event.
+        return []
     if cmd.type == "unlock":
         store.set_state("remote_lock", "0")
         until = datetime.combine(today + timedelta(days=1), time(0), tzinfo=local_now.tzinfo)
@@ -132,8 +133,8 @@ class Syncer:
                     log.warning("failed to apply command id=%s type=%s", cmd.id, cmd.type, exc_info=True)
             try:
                 self._api.ack(cmd.id)
-            except NetworkError:
-                log.warning("ack failed for command id=%s", cmd.id)
+            except (NetworkError, ApiError) as exc:
+                log.warning("ack failed for command id=%s: %s", cmd.id, exc)
 
     def _upload(self) -> int:
         store = self._store

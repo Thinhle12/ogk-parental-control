@@ -203,13 +203,11 @@ def test_no_hello_means_not_enforcing_and_relaunch(tmp_path):
     assert len(env.sessions.launches) == 3  # disabled until the 300 s retry
     env.run(110)
     assert len(env.sessions.launches) == 4
-    # helper finally says hello mid-session: enforcement resumes with the 60 s grace
+    # helper finally says hello: this is the session's first enforcing step, so the
+    # login rule applies (already out of quota -> lock at once, no grace).
     env.link.connect()
     d = env.run(1)
-    assert d.mode == Mode.GRACE
-    assert env.engine.status() == "ok"
-    d = env.run(60)
-    assert d.mode == Mode.LOCKED
+    assert d.mode == Mode.LOCKED and d.newly_locked
     assert env.engine.status() == "locked"
 
 
@@ -243,6 +241,7 @@ def test_relock_after_relogin_disconnects_again(tmp_path):
     env.sessions.info = None  # disconnected session leaves the console
     env.run(3)
     env.sessions.info = SessionInfo(SID, False)
+    env.link.connect()  # the new session's helper says hello
     d = env.run(1)
     assert d.mode == Mode.LOCKED and not d.newly_locked
     env.run(4)
@@ -258,6 +257,82 @@ def test_no_disconnect_when_acked(tmp_path):
     env.link.lock_ack_at = env.clock.monotonic()
     env.run(10)
     assert env.sessions.disconnects == []
+
+
+def test_login_after_boot_with_slow_helper_locks_without_grace(tmp_path):
+    # I1: the session starts before the helper's first hello; the first enforcing
+    # step must still count as "session just started" (spec: no grace at login).
+    env = Env(tmp_path, quota=0, hello=False, sessions=FakeSessions(None))
+    env.run(3)
+    env.sessions.info = SessionInfo(SID, False)
+    d = env.run(3)
+    assert d.mode == Mode.NOT_ENFORCING  # helper still starting
+    env.link.connect()
+    d = env.run(1)
+    assert d.mode == Mode.LOCKED and d.newly_locked
+    env.run(5)
+    assert "grace" not in [s["mode"] for s in env.link.of("state")]
+    assert len(env.events(EventType.locked)) == 1
+
+
+def _relogin_while_locked(env):
+    env.run(1)
+    env.link.lock_ack_at = env.clock.monotonic()  # first session's overlay acked
+    env.run(3)
+    env.sessions.info = None
+    env.link.live = False  # the old helper went with the session
+    env.run(3)
+    env.sessions.info = SessionInfo(SID, False)
+    d = env.run(1)
+    assert d.mode == Mode.LOCKED
+
+
+def test_relogin_while_locked_slow_helper_not_disconnected(tmp_path):
+    # I2: the 5 s ack timer starts at the new helper's hello, not at login.
+    env = Env(tmp_path, quota=0)
+    _relogin_while_locked(env)
+    env.run(5)  # login + 6 s, no helper yet
+    assert env.sessions.disconnects == []
+    env.link.connect()
+    env.run(1)
+    env.link.lock_ack_at = env.clock.monotonic()  # ack at login + 7 s
+    env.run(10)
+    assert env.sessions.disconnects == []
+
+
+def test_relogin_hello_without_ack_disconnects_5s_after_hello(tmp_path):
+    env = Env(tmp_path, quota=0)
+    _relogin_while_locked(env)
+    env.run(5)
+    env.link.connect()
+    env.run(4)
+    assert env.sessions.disconnects == []
+    env.run(1)
+    assert env.sessions.disconnects == [SID]
+
+
+def test_new_hello_while_locked_restarts_ack_timer(tmp_path):
+    # A relaunched helper that never acks must still lead to a disconnect.
+    env = Env(tmp_path, quota=0)
+    env.run(1)
+    env.link.lock_ack_at = env.clock.monotonic()
+    env.run(10)
+    assert env.sessions.disconnects == []
+    env.link.connect()
+    env.run(4)
+    assert env.sessions.disconnects == []
+    env.run(1)
+    assert env.sessions.disconnects == [SID]
+
+
+def test_status_not_stale_locked_after_session_ends(tmp_path):
+    # M3
+    env = Env(tmp_path, quota=0)
+    env.run(1)
+    assert env.engine.status() == "locked"
+    env.sessions.info = None
+    env.run(1)
+    assert env.engine.status() == "not_enforcing"
 
 
 def test_clock_back_3h_no_quota_gain_and_event(tmp_path):

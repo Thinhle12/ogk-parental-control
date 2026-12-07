@@ -58,7 +58,9 @@ Phụ huynh tạo mã ghép đôi trên server (`POST /enroll/pairing-codes`). T
 .venv\Scripts\python -m ogk_agent.cli run-console --dev
 ```
 
-`--dev` bỏ qua việc kiểm tra exe của helper ở đầu pipe. Ở cửa sổ khác, chạy helper: `.venv\Scripts\python -m ogk_agent.helper.main --dev`.
+`--dev` bỏ qua việc kiểm tra exe và phiên đăng nhập của helper ở đầu pipe. Ở cửa sổ khác, chạy helper: `.venv\Scripts\python -m ogk_agent.helper.main --dev`.
+
+Khi chạy từ venv (chưa đóng gói), luôn dùng `--dev`. Nếu bỏ `--dev`, pipe chỉ nhận client là `C:\Program Files\OGK\ogk-helper.exe` chạy trong phiên của trẻ, nên helper chạy bằng `python` sẽ bị từ chối và agent không bao giờ kết nối được helper.
 
 Demo giao diện không cần agent: `.venv\Scripts\python -m ogk_agent.helper.main --dev-demo` hiện lần lượt cảnh báo, ân hạn và màn hình khóa rồi tự thoát.
 

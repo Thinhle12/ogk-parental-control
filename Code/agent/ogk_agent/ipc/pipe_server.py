@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import ntsecuritycon
@@ -21,6 +22,7 @@ import win32event
 import win32file
 import win32pipe
 import win32security
+import win32ts
 import winerror
 
 from ogk_agent.ipc._winio import OverlappedPipe
@@ -97,6 +99,11 @@ def _norm_path(path: str | os.PathLike) -> str:
     return os.path.normcase(os.path.realpath(path))
 
 
+def session_matches(client_session: int | None, expected: int | None) -> bool:
+    """The client must run in the child's console session when that is known."""
+    return expected is None or client_session == expected
+
+
 class _Connection:
     def __init__(self, handle) -> None:
         self.pipe = OverlappedPipe(handle)
@@ -108,8 +115,15 @@ class _Connection:
 
 
 class PipeServer:
-    def __init__(self, allowed_client_exe: Path | None, name: str = PIPE_NAME) -> None:
+    def __init__(
+        self,
+        allowed_client_exe: Path | None,
+        name: str = PIPE_NAME,
+        expected_session: Callable[[], int | None] | None = None,
+    ) -> None:
         self._name = name
+        # Current child console session id (None = unknown: no session check).
+        self._expected_session = expected_session
         self._allowed = _norm_path(allowed_client_exe) if allowed_client_exe is not None else None
         self._sa = _security_attributes()
         self._stop_event = win32event.CreateEvent(None, True, False, None)
@@ -310,6 +324,18 @@ class PipeServer:
         if _norm_path(exe) != self._allowed:
             log.warning("pipe client rejected: pid=%s exe=%s", pid, exe)
             return False
+        if self._expected_session is not None:
+            expected = self._expected_session()
+            client_session = None
+            if expected is not None:
+                try:
+                    client_session = win32ts.ProcessIdToSessionId(pid)
+                except pywintypes.error:
+                    pass
+            if not session_matches(client_session, expected):
+                log.warning("pipe client rejected: pid=%s session=%s, child session=%s",
+                            pid, client_session, expected)
+                return False
         return True
 
     @staticmethod

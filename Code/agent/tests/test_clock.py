@@ -68,3 +68,36 @@ def test_anchor_roundtrip():
     c.advance(30)
     a = tc.anchor()
     assert a.server_time == T and a.last_trusted_now == T + timedelta(seconds=30)
+
+
+def test_now_is_consistent_when_sync_interleaves():
+    # I3: sync() runs on the sync thread while the tick thread is inside now().
+    # now() must use one consistent (server_time, monotonic_at_sync) pair.
+    import threading
+
+    class InterleavingClock(FakeClock):
+        hook = None
+
+        def monotonic(self):
+            h, self.hook = self.hook, None
+            if h is not None:
+                h()
+            return super().monotonic()
+
+    c = InterleavingClock(T)
+    tc = TrustedClock(c, "a", None)
+    c.advance(10)
+    server = T + H3
+    threads = []
+
+    def hook():
+        th = threading.Thread(target=tc.sync, args=(server,))
+        th.start()
+        th.join(0.2)
+        threads.append(th)
+
+    c.hook = hook
+    got = tc.now()
+    threads[0].join(2)
+    assert got in (T + timedelta(seconds=10), server)
+    assert tc.now() == server

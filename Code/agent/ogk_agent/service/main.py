@@ -124,10 +124,16 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         return
     clock = SystemClock()
     tclock = TrustedClock(clock, boot_id(), store.get_anchor())
-    pipe = PipeServer(None if dev else paths.HELPER_EXE)
+    sessions = WtsSessions(device.windows_user, dev=dev)
+
+    def child_session_id() -> int | None:
+        info = sessions.child_session()
+        return None if info is None else info.session_id
+
+    # Outside dev the pipe also requires the client to run in the child's session.
+    pipe = PipeServer(None if dev else paths.HELPER_EXE, expected_session=child_session_id)
     if not start_pipe(pipe, stop):
         return
-    sessions = WtsSessions(device.windows_user, dev=dev)
     if on_sessions is not None:
         on_sessions(sessions)
     engine = AgentEngine(store, tclock, clock, sessions, pipe)
