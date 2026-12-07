@@ -230,7 +230,7 @@ nút "Xin thêm giờ". Chưa định nghĩa ở đây.
 - **Sửa nhỏ ở server (sub-project 1):** thêm trường `server_public_key` (base64) vào response của `POST /enroll/claim`.
   - Lý do: lúc ghép đôi trẻ thường chưa có policy, nên `GET /policy/current` trả 404 và không kèm key.
   - Có thể truyền thêm `--server-pubkey`. Nếu key truyền vào không khớp key trong response thì `enroll` thất bại.
-- **Sửa nhỏ ở server:** cho phép `POST /commands` tạo lệnh `erase_cache`. Hiện `CommandCreate` chỉ nhận `lock_now`, `unlock`, `extend_minutes`, nên lệnh này chưa thể đi từ đầu đến cuối.
+- Lệnh `erase_cache` **không** cần sửa server: server tự xếp lệnh này cho mọi thiết bị của trẻ khi phụ huynh gọi `POST /children/{id}/erase-data`. Việc `POST /commands` từ chối `erase_cache` là quyết định có chủ ý của sub-project 1 và được giữ nguyên.
 - Token lưu ở dạng thô trong SQLite, được bảo vệ bằng ACL. DPAPI để sub-project 3 làm. Điều này được ghi rõ là rủi ro đã biết.
 - **Làm mới token:** gặp 401 `TOKEN_EXPIRED` thì gọi `/enroll/refresh`.
   - Lưu cặp token mới **trong cùng một transaction** trước khi gọi lại request ban đầu.
