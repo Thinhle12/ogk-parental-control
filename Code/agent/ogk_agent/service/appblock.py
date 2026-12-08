@@ -1,0 +1,161 @@
+"""App blocking loop (spec 4): scan the child's processes, kill rule matches, report them."""
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+from collections import deque
+from collections.abc import Callable
+from datetime import datetime
+
+from ogk_shared.enums import EventType
+from ogk_shared.policy_schema import AppRule, PolicyRules
+
+from ogk_agent.core.appblock import ProcInfo, Throttle, Verdict, decide, effective_rules
+from ogk_agent.core.usage import EventDraft
+from ogk_agent.ipc.protocol import encode
+from ogk_agent.service.engine import HelperLink
+from ogk_agent.service.procscan import HashCache, ProcessSource, kill_tree
+from ogk_agent.store.repo import Store
+
+log = logging.getLogger(__name__)
+
+SCAN_SEC = 1.0
+HASH_WAIT_SEC = 5.0
+MAX_PENDING_NOTICES = 5
+
+
+class AppBlocker:
+    def __init__(
+        self,
+        store: Store,
+        source: ProcessSource,
+        cache: HashCache,
+        link: HelperLink,
+        emit: Callable[[EventDraft], None],
+        now: Callable[[], datetime],
+        mono: Callable[[], float],
+        kill: Callable[[int, float], bool] = kill_tree,
+    ) -> None:
+        self._store = store
+        self._source = source
+        self._cache = cache
+        self._link = link
+        self._emit = emit
+        self._now = now
+        self._mono = mono
+        self._kill = kill
+        self._rules: list[AppRule] = []
+        self._rules_key: tuple[int, int] | None = None
+        self._has_sha = False
+        self._event_throttle = Throttle()
+        self._notice_throttle = Throttle()
+        self._notices: deque[str] = deque(maxlen=MAX_PENDING_NOTICES)
+        self._first_seen: dict[tuple[int, float], float] = {}
+        self._hash_q: queue.Queue[str] = queue.Queue()
+        self._queued: set[str] = set()
+        self._unhashable: set[str] = set()
+
+    # --- policy ---------------------------------------------------------------------
+
+    def _load_rules(self) -> bool:
+        """Refresh the cached rules; False when there is nothing to enforce."""
+        device = self._store.get_device()
+        policy = self._store.get_policy()
+        if device is None or device.state != "enrolled" or policy is None:
+            return False
+        key = (policy.policy_id, policy.version)
+        if key != self._rules_key:
+            self._rules_key = key
+            self._rules = []
+            try:
+                parsed = PolicyRules.model_validate_json(policy.rules_json)
+            except ValueError:
+                log.error("stored policy is not valid; app control enforces nothing")
+            else:
+                self._rules, dropped = effective_rules(parsed.app_rules)
+                for name in dropped:
+                    log.warning("app rule for protected process %s ignored", name)
+            self._has_sha = any(r.sha256 for r in self._rules)
+        return bool(self._rules)
+
+    # --- hashing (outside the engine tick) -------------------------------------------
+
+    def _want_hash(self, proc: ProcInfo) -> None:
+        path = proc.exe_path
+        if path and path not in self._queued and path not in self._unhashable:
+            self._queued.add(path)
+            self._hash_q.put(path)
+
+    def drain_hashes(self) -> None:
+        """Hash every queued path (the worker thread loops on this; tests call it directly)."""
+        while True:
+            try:
+                path = self._hash_q.get_nowait()
+            except queue.Empty:
+                return
+            if self._cache.compute(path) is None:
+                self._unhashable.add(path)
+            self._queued.discard(path)
+
+    def _hash_loop(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            try:
+                path = self._hash_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                if self._cache.compute(path) is None:
+                    self._unhashable.add(path)
+            except Exception:  # noqa: BLE001
+                log.exception("hashing failed")
+                self._unhashable.add(path)
+            finally:
+                self._queued.discard(path)
+
+    # --- scanning -------------------------------------------------------------------
+
+    def _hash_expected(self, proc: ProcInfo, mono: float) -> bool:
+        if not proc.exe_path or proc.exe_path in self._unhashable:
+            return False
+        first = self._first_seen.setdefault((proc.pid, proc.create_time), mono)
+        return mono - first < HASH_WAIT_SEC
+
+    def scan_once(self) -> list[str]:
+        if not self._load_rules():
+            return []
+        mono = self._mono()
+        procs = self._source.list()
+        alive = {(p.pid, p.create_time) for p in procs}
+        self._first_seen = {k: v for k, v in self._first_seen.items() if k in alive}
+        killed: list[str] = []
+        for p in procs:
+            if self._has_sha and p.sha256 is None:
+                self._want_hash(p)
+            if decide(self._rules, p, self._hash_expected(p, mono) if self._has_sha else False) != Verdict.block:
+                continue
+            if not self._kill(p.pid, p.create_time):
+                continue
+            app = p.name.lower()
+            killed.append(app)
+            if self._event_throttle.allow(app, mono):
+                self._emit(EventDraft(EventType.blocked_app, self._now(), app))
+            if self._notice_throttle.allow(app, mono):
+                self._notices.append(app)
+        self._flush_notices()
+        return killed
+
+    def _flush_notices(self) -> None:
+        if not self._notices or self._link.hello_received_at is None:
+            return  # no helper yet: keep the (at most 5 newest) notices
+        while self._notices:
+            self._link.send(encode("blocked", app=self._notices.popleft()))
+
+    def run(self, stop: threading.Event) -> None:
+        threading.Thread(target=self._hash_loop, args=(stop,), name="ogk-hash", daemon=True).start()
+        while not stop.is_set():
+            try:
+                self.scan_once()
+            except Exception:  # noqa: BLE001 - one bad pass must not end enforcement
+                log.exception("app scan failed")
+            stop.wait(SCAN_SEC)

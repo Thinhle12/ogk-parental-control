@@ -321,6 +321,10 @@ class AgentEngine:
     def _emit_now(self, typ: EventType, subject: str) -> None:
         self._emit(EventDraft(typ, self._tclock.now(), subject))
 
+    def emit(self, draft: EventDraft) -> None:
+        """Queue an event from outside the tick loop (used by the app blocker thread)."""
+        self._emit(draft)
+
     def _emit(self, draft: EventDraft) -> None:
         device = self._store.get_device()
         if device is None:

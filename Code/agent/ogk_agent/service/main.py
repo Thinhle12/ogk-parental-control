@@ -21,7 +21,9 @@ from ogk_agent.net.pinning import (
 )
 from ogk_agent.net.realtime import RealtimeClient
 from ogk_agent.net.sync import Syncer, SyncOutcome
+from ogk_agent.service.appblock import AppBlocker
 from ogk_agent.service.engine import AgentEngine
+from ogk_agent.service.procscan import HashCache, PsutilSource, resolve_owner
 from ogk_agent.service.session import WtsSessions
 from ogk_agent.store.repo import Store
 
@@ -199,6 +201,12 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         target=_sync_loop, args=(syncer, stop, wake), name="ogk-sync", daemon=True
     )
     sync_thread.start()
+    sids, names = resolve_owner(device.windows_user)
+    cache = HashCache()
+    blocker = AppBlocker(store, PsutilSource(sids, names, cache), cache, pipe, engine.emit,
+                         tclock.now, time.monotonic)
+    appblock_thread = threading.Thread(target=blocker.run, args=(stop,), name="ogk-appblock", daemon=True)
+    appblock_thread.start()
     realtime_thread = None
     if api is None:
         log.error("realtime channel not started: %s", syncer.message)
@@ -239,6 +247,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
             realtime_thread.join(REALTIME_JOIN_SEC)
             if realtime_thread.is_alive():
                 log.warning("realtime thread did not stop within %ss", REALTIME_JOIN_SEC)
+        appblock_thread.join(2)
         sync_thread.join(SYNC_JOIN_SEC)
         if sync_thread.is_alive():
             log.warning("sync thread did not stop within %ss", SYNC_JOIN_SEC)
