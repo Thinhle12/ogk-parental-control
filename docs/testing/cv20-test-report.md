@@ -99,7 +99,7 @@ Bảng nhóm dùng mã `KT01` đến `KT15` (không có dấu gạch ngang). Bá
 | KT03 | CV05 | EnrollDevice, thiết bị hiện trên Dashboard | KT-36 (mới), KT-17 (ghim chứng chỉ) | `tests/test_client.py`, `tests/test_e2e_realtime.py` | Chưa chạy: cần tài khoản Windows chuẩn (xem ghi chú dưới bảng) |
 | KT07 | CV10 | UsageTracking, thời gian dùng được ghi | KT-03 (sai số tối đa 30 giây mỗi giờ) | `tests/test_usage.py`, `tests/test_clock.py` | Chưa chạy |
 | KT08 | CV11 | IdleDetection, rảnh thì không tính | KT-06 (rảnh quá 5 phút) | `tests/test_usage.py` | Chưa chạy (cần chờ 5 phút không thao tác) |
-| KT09 | CV12 | LockScreen, máy khóa | KT-01 (quota 3 phút), KT-02 (lịch 7x48), KT-10 (`lock_now`) | `tests/test_enforcer.py`, `tests/test_quota.py`, `tests/test_schedule.py`, `tests/test_engine.py` | Cửa sổ khóa đã chụp ở chế độ demo (`img/helper-lock-demo.png`); khóa thật chưa chạy |
+| KT09 | CV12 | LockScreen, máy khóa | KT-01 (quota 3 phút), KT-02 (lịch 7x48), KT-10 (`lock_now`) | `tests/test_enforcer.py`, `tests/test_quota.py`, `tests/test_schedule.py`, `tests/test_engine.py` | Cửa sổ khóa đã chụp ở chế độ demo ngày 2026-12-08 (`img/kt09-lock-screen-demo.png`, `img/helper-lock-demo.png`): hiện \"Máy đang tạm khóa\" và lý do. Khóa thật theo quota chưa chạy |
 | KT12 | CV19 | EventLogging, sự kiện được tạo | KT-22 (một sự kiện mỗi lần), KT-35 (`domain_query`) | `tests/test_sync.py`, `tests/test_store.py` | Phía Server đã kiểm bằng Dashboard (KT-28) |
 | KT04, KT05 | CV06, CV07 | Heartbeat online/offline | KT-09 (tắt mạng rồi bật lại), KT-15 | `tests/test_sync.py`, `tests/test_e2e_realtime.py` | Chưa chạy |
 | KT06 | CV08 | CreatePolicy, chính sách được lưu | KT-31 (điều khiển từ Dashboard) | `tests/test_policy.py` (Server) | Phía Server đã chạy bằng Chrome |
