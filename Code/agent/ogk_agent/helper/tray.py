@@ -38,6 +38,9 @@ def make_icon_image(size: int = 64) -> Image.Image:
     return img
 
 
+OPEN_TODAY_LABEL = "Hôm nay em đã dùng gì"
+
+
 class Tray:
     """pystray icon running its own message loop thread.
 
@@ -47,14 +50,19 @@ class Tray:
 
     _STOP = object()
 
-    def __init__(self, icon=None) -> None:
+    def __init__(self, icon=None, on_open_today: Callable[[], None] | None = None) -> None:
         """``icon``: a ready pystray-like icon (tests); default builds the real one."""
         self._text = format_status(None, None)
+        self._on_open_today = on_open_today
         self._icon = icon if icon is not None else self._make_icon()
         self._jobs: queue.Queue = queue.Queue()
         self._worker = threading.Thread(target=self._work, name="ogk-tray-calls",
                                         daemon=True)
         self._worker.start()
+
+    def _open_today(self) -> None:
+        if self._on_open_today is not None:
+            self._on_open_today()
 
     def _make_icon(self):
         import pystray
@@ -65,6 +73,7 @@ class Tray:
             self._text,
             menu=pystray.Menu(
                 pystray.MenuItem(lambda _item: self._text, None, enabled=False),
+                pystray.MenuItem(OPEN_TODAY_LABEL, lambda _icon, _item: self._open_today()),
             ),
         )
 

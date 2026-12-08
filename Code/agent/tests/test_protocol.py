@@ -15,8 +15,8 @@ from ogk_agent.ipc.protocol import (
 
 def test_constants():
     assert PIPE_NAME == r"\\.\pipe\ogk-agent"
-    assert SERVICE_TO_HELPER == {"state", "warn", "toast", "shutdown", "blocked"}
-    assert HELPER_TO_SERVICE == {"hello", "report", "ack"}
+    assert SERVICE_TO_HELPER == {"state", "warn", "toast", "shutdown", "blocked", "today"}
+    assert HELPER_TO_SERVICE == {"hello", "report", "ack", "view_today"}
 
 
 def test_roundtrip():
@@ -116,3 +116,35 @@ def test_blocked_only_service_to_helper():
     raw = encode("blocked", app="a.exe")
     with pytest.raises(ProtocolError):
         decode(raw, HELPER_TO_SERVICE)
+
+
+GOOD_TODAY = {"ok": True, "total_sec": 6000, "blocked": 3, "apps": [["chrome.exe", 3600]], "domains": [["wikipedia.org", 2]],
+              "audit": [["2026-12-08T03:26:00Z", "parent", "policy.create"]]}
+
+
+def test_view_today_and_today_directions():
+    assert decode(encode("view_today"), HELPER_TO_SERVICE)["type"] == "view_today"
+    with pytest.raises(ProtocolError):
+        decode(encode("view_today"), SERVICE_TO_HELPER)
+    assert decode(encode("today", **GOOD_TODAY), SERVICE_TO_HELPER)["total_sec"] == 6000
+
+
+def test_today_not_ok_is_valid_and_small():
+    from ogk_agent.ipc.protocol import validate_today
+    assert validate_today({"ok": False}) == {"ok": False}
+
+
+@pytest.mark.parametrize("bad", [
+    {"ok": "yes"}, {**GOOD_TODAY, "total_sec": -1}, {**GOOD_TODAY, "total_sec": True}, {**GOOD_TODAY, "blocked": "3"},
+    {**GOOD_TODAY, "apps": [["x" * 61, 1]]}, {**GOOD_TODAY, "apps": [["a", 1]] * 6}, {**GOOD_TODAY, "apps": [["a"]]},
+    {**GOOD_TODAY, "domains": "wikipedia.org"}, {**GOOD_TODAY, "audit": [["t", "p"]]}, {**GOOD_TODAY, "audit": [["t" * 41, "p", "a"]]},
+])
+def test_today_rejects_bad_payloads(bad):
+    with pytest.raises(ProtocolError):
+        encode("today", **bad)
+
+
+def test_today_message_fits_one_pipe_line():
+    full = {"ok": True, "total_sec": 86400, "blocked": 9999, "apps": [["a" * 60, 86400]] * 5,
+            "domains": [["d" * 60, 9999]] * 5, "audit": [["2026-12-08T03:26:00.123456Z", "parent", "a" * 60]] * 5}
+    assert len(encode("today", **full)) < 4096

@@ -66,6 +66,55 @@ def format_blocked_text(app: str) -> str:
 
 BLOCKED_NOTICE_MS = 20_000
 
+_ACTION_VI = {
+    "policy.create": "đổi quy định dùng máy",
+    "command.create": "gửi một lệnh cho máy của em",
+    "request.resolve": "trả lời yêu cầu của em",
+    "child.erase": "xóa dữ liệu hoạt động của em",
+    "device.revoke": "gỡ một máy khỏi tài khoản",
+    "enroll.claim": "thêm một máy mới",
+}
+_ACTOR_VI = {"parent": "Ba mẹ", "system": "Hệ thống", "device": "Máy của em", "child": "Em"}
+
+
+def _hm(iso: str) -> str:
+    from datetime import datetime
+
+    try:
+        d = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone()
+        return d.strftime("%H:%M ngày %d/%m")
+    except ValueError:
+        return ""
+
+
+def audit_sentence(row: list) -> str:
+    """'Ba mẹ đã đổi quy định dùng máy lúc 10:26 ngày 08/12': plain words, no codes."""
+    ts, actor, action = row
+    what = _ACTION_VI.get(action, "thay đổi một thiết lập")
+    who = _ACTOR_VI.get(actor, "Có người")
+    when = f" lúc {_hm(ts)}" if _hm(ts) else ""
+    return f"{who} đã {what}{when}"
+
+
+def _dur(sec: int) -> str:
+    m = round(sec / 60)
+    return f"{m // 60} giờ {m % 60} phút" if m >= 60 else f"{m} phút"
+
+
+def today_lines(d: dict) -> list[tuple[str, str]]:
+    """(icon, text) lines for the child's screen. Pure, so it is tested without Tk."""
+    if not d.get("ok"):
+        return [("😴", "Chưa lấy được dữ liệu, em thử lại sau nhé.")]
+    if d["total_sec"] == 0 and not d["apps"] and not d["domains"]:
+        return [("🌱", "Hôm nay em chưa dùng máy.")]
+    lines = [("⏰", f"Hôm nay em đã dùng máy {_dur(d['total_sec'])}.")]
+    if d["apps"]:
+        lines.append(("💻", "Em dùng nhiều nhất: " + ", ".join(f"{n} ({_dur(s)})" for n, s in d["apps"]) + "."))
+    if d["domains"]:
+        lines.append(("🌐", "Em đã vào các trang: " + ", ".join(n for n, _ in d["domains"]) + "."))
+    lines.append(("🚫", f"Có {d['blocked']} lần mở ứng dụng hoặc trang web bị chặn." if d["blocked"] else "Hôm nay không có gì bị chặn."))
+    return lines
+
 
 def monitor_geometry(rect: tuple[int, int, int, int]) -> str:
     """Tk geometry string for a ``(left, top, right, bottom)`` monitor rect."""
@@ -142,6 +191,43 @@ class Overlay:
                   takefocus=False, padx=16).pack(pady=(0, 12))
         self._warning = win
         self._place_bottom_right(win)
+
+    def show_today(self, data: dict) -> None:
+        """A normal, closable window (not full-screen, not topmost for long)."""
+        import tkinter as tk
+
+        self.hide_today()
+        win = tk.Toplevel(self._root, bg=_PANEL_BG, padx=20, pady=16)
+        win.title("Hôm nay em đã dùng gì")
+        win.resizable(False, False)
+        tk.Label(win, text="Hôm nay em đã dùng gì", bg=_PANEL_BG, font=(_FONT, 16, "bold")).pack(anchor="w", pady=(0, 10))
+        for icon, text in today_lines(data):
+            row = tk.Frame(win, bg=_PANEL_BG)
+            row.pack(anchor="w", pady=3, fill="x")
+            tk.Label(row, text=icon, bg=_PANEL_BG, font=("Segoe UI Emoji", 18)).pack(side="left", padx=(0, 10))
+            tk.Label(row, text=text, bg=_PANEL_BG, font=(_FONT, 12), wraplength=420, justify="left").pack(side="left")
+        if data.get("ok") and data["apps"]:
+            top = max(s for _, s in data["apps"]) or 1
+            for name, sec in data["apps"]:
+                row = tk.Frame(win, bg=_PANEL_BG)
+                row.pack(anchor="w", fill="x", pady=1)
+                tk.Label(row, text=name, bg=_PANEL_BG, width=22, anchor="w", font=(_FONT, 10)).pack(side="left")
+                tk.Frame(row, bg="#1f6feb", width=max(4, int(260 * sec / top)), height=12).pack(side="left")
+        if data.get("ok") and data["audit"]:
+            tk.Label(win, text="Ai đã đổi quy định của em?", bg=_PANEL_BG, font=(_FONT, 12, "bold")).pack(anchor="w", pady=(12, 4))
+            for row in data["audit"]:
+                tk.Label(win, text="• " + audit_sentence(row), bg=_PANEL_BG, font=(_FONT, 10), anchor="w", justify="left").pack(anchor="w")
+        tk.Button(win, text="Đóng", command=self.hide_today, font=(_FONT, 11), padx=16).pack(pady=(14, 0))
+        win.protocol("WM_DELETE_WINDOW", self.hide_today)
+        self._today = win
+
+    def hide_today(self) -> None:
+        if getattr(self, "_today", None) is not None:
+            try:
+                self._today.destroy()
+            except Exception:  # noqa: BLE001 - window may already be gone
+                pass
+            self._today = None
 
     def show_blocked(self, app: str) -> None:
         """Small closable notice (not full-screen); a new one replaces the open one."""

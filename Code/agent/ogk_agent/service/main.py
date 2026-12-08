@@ -27,6 +27,8 @@ from ogk_shared.enums import EventType
 from ogk_agent.core.appblock import configure_trust
 from ogk_agent.core.usage import EventDraft
 from ogk_agent.service.appblock import AppBlocker
+from ogk_agent.ipc.protocol import encode
+from ogk_agent.service.today import TodayProvider
 from ogk_agent.service.dns import DnsService
 from ogk_agent.service.dnsconfig import PowerShellNet
 from ogk_agent.service.engine import AgentEngine
@@ -183,7 +185,9 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         return None if info is None else info.session_id
 
     # Outside dev the pipe also requires the client to run in the child's session.
-    pipe = PipeServer(None if dev else paths.HELPER_EXE, expected_session=child_session_id)
+    today: list[TodayProvider] = []  # filled once the API client exists (offline: stays empty)
+    pipe = PipeServer(None if dev else paths.HELPER_EXE, expected_session=child_session_id,
+                      on_view_today=lambda: today[0].request() if today else pipe.send(encode("today", ok=False)))
     if not start_pipe(pipe, stop):
         return
     if on_sessions is not None:
@@ -203,6 +207,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
     else:
         api = ApiClient(http, store)  # shared by both threads (one token refresh at a time)
         syncer = Syncer(api, store, tclock, engine.status)
+        today.append(TodayProvider(api.get_json, device.child_id, pipe.send, time.monotonic))
     wake = threading.Event()
     sync_thread = threading.Thread(
         target=_sync_loop, args=(syncer, stop, wake), name="ogk-sync", daemon=True

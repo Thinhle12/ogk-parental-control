@@ -25,7 +25,7 @@ from ogk_agent import __version__
 from ogk_agent.core.clock import LOCAL_TZ
 from ogk_agent.helper.overlay import format_lock_text
 from ogk_agent.helper.tray import STARTUP_TOAST, format_status
-from ogk_agent.ipc.protocol import ProtocolError, encode, validate_blocked
+from ogk_agent.ipc.protocol import ProtocolError, encode, validate_blocked, validate_today
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +114,7 @@ class HelperController:
             "warn": self._on_warn,
             "toast": self._on_toast,
             "blocked": self._on_blocked,
+            "today": self._on_today,
             "shutdown": lambda _m: self._ui.quit(),
         }.get(msg.get("type"))
         if handler is not None:
@@ -168,6 +169,18 @@ class HelperController:
         if self._hello_sent:
             self._send("ack", what="warn_shown")
 
+    def request_today(self) -> None:
+        """The child asked for 'Hôm nay em đã dùng gì' (tray menu): ask the service for the data."""
+        self._send("view_today")
+
+    def _on_today(self, msg: dict) -> None:
+        try:
+            data = validate_today(msg)
+        except ProtocolError:
+            log.warning("malformed today message ignored")
+            return
+        self._ui.show_today(data)
+
     def _on_blocked(self, msg: dict) -> None:
         try:
             app = validate_blocked(msg)
@@ -207,6 +220,9 @@ class _TkUI:
 
     def show_blocked(self, app: str) -> None:
         self._overlay.show_blocked(app)
+
+    def show_today(self, data: dict) -> None:
+        self._overlay.show_today(data)
 
     def set_tooltip(self, text: str) -> None:
         self._tray.set_tooltip(text)
@@ -453,7 +469,7 @@ def run(argv: list[str] | None = None, *, exit_watchdog_sec: float | None = None
     tray = None
     link = None
     try:
-        tray = Tray()
+        tray = Tray(on_open_today=lambda: events.put(("open_today",)))
         ui = _TkUI(root, overlay, tray)
         if args.dev_demo:
             send: Callable[[bytes], None] = lambda _b: None  # noqa: E731
@@ -476,6 +492,8 @@ def run(argv: list[str] | None = None, *, exit_watchdog_sec: float | None = None
                         ctl.on_disconnected()
                     elif kind == "tray_ready":
                         ctl.on_tray_ready()
+                    elif kind == "open_today":
+                        ctl.request_today()
             except queue.Empty:
                 pass
             except Exception:  # noqa: BLE001 - one bad message must not kill the helper
