@@ -16,7 +16,7 @@ SESSION_MAX_AGE = int(sessions.SESSION_TTL.total_seconds())
 @router.post("/register", status_code=201)
 def register(body: Credentials, request: Request, db: Session = Depends(get_db)):
     request.app.state.register_limiter.check(client_ip(request) or "unknown")
-    parent = auth_service.register(db, body.email, body.password, request.app.state.settings.admin_emails)
+    parent = auth_service.register(db, body.email, body.password)
     return {"id": parent.id, "email": parent.email}
 
 

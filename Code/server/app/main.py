@@ -52,9 +52,15 @@ def _add_missing_columns(engine) -> None:
     """create_all never alters tables: add the one column later versions need to an older database."""
     from sqlalchemy import inspect, text
 
+    from sqlalchemy.exc import OperationalError
+
     if "role" not in {c["name"] for c in inspect(engine).get_columns("parents")}:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE parents ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'parent'"))
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE parents ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'parent'"))
+        except OperationalError:  # another worker added it first
+            if "role" not in {c["name"] for c in inspect(engine).get_columns("parents")}:
+                raise
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
