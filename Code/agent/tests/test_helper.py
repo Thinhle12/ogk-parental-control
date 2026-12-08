@@ -592,3 +592,16 @@ def test_link_sends_nothing_by_itself():
         assert client.sent == []
     finally:
         link.stop()
+
+
+def test_helper_shows_blocked_notice():
+    ctl, ui, _ = make_controller()
+    ctl.on_message({"v": 1, "type": "blocked", "app": "game.exe"})
+    assert ui.named("show_blocked") == [("show_blocked", "game.exe")]
+
+
+@pytest.mark.parametrize("app", [None, "", 5, "x" * 261])
+def test_helper_ignores_malformed_blocked(app):
+    ctl, ui, _ = make_controller()
+    ctl.on_message({"v": 1, "type": "blocked", "app": app})
+    assert ui.named("show_blocked") == []

@@ -15,7 +15,7 @@ from ogk_agent.ipc.protocol import (
 
 def test_constants():
     assert PIPE_NAME == r"\\.\pipe\ogk-agent"
-    assert SERVICE_TO_HELPER == {"state", "warn", "toast", "shutdown"}
+    assert SERVICE_TO_HELPER == {"state", "warn", "toast", "shutdown", "blocked"}
     assert HELPER_TO_SERVICE == {"hello", "report", "ack"}
 
 
@@ -99,3 +99,20 @@ def test_validate_report_bounds():
     ):
         with pytest.raises(ProtocolError):
             validate_report(bad)
+
+
+def test_encode_blocked_roundtrip():
+    raw = encode("blocked", app="game.exe")
+    assert decode(raw, SERVICE_TO_HELPER) == {"v": 1, "type": "blocked", "app": "game.exe"}
+
+
+@pytest.mark.parametrize("app", ["", "x" * 261, 5, None])
+def test_encode_blocked_rejects_bad_app(app):
+    with pytest.raises(ProtocolError):
+        encode("blocked", app=app)
+
+
+def test_blocked_only_service_to_helper():
+    raw = encode("blocked", app="a.exe")
+    with pytest.raises(ProtocolError):
+        decode(raw, HELPER_TO_SERVICE)

@@ -969,3 +969,16 @@ def test_run_console_starts_realtime_thread(server, pairing_code, monkeypatch, r
     assert rt.stop.is_set()
     seen["thread"][0].join(2)
     assert not seen["thread"][0].is_alive()  # stopped and joined with the agent
+
+
+def test_cli_hash_prints_sha256(tmp_path, capsys):
+    f = tmp_path / "Notepad.EXE"
+    f.write_bytes(b"abc")
+    assert cli.main(["hash", str(f)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out == [f"sha256: {hashlib.sha256(b'abc').hexdigest()}", "name: notepad.exe"]
+
+
+def test_cli_hash_missing_file_exits_2(tmp_path, capsys):
+    assert cli.main(["hash", str(tmp_path / "nope.exe")]) == 2
+    assert capsys.readouterr().err

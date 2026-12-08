@@ -142,3 +142,7 @@ Vai trò: **parent** (cookie phiên + CSRF khi ghi), **device** (Bearer token c�
 - Tạo chính sách đồng thời trùng version -> 409 `POLICY_CONFLICT`.
 - Heartbeat trả mọi lệnh chưa được ack (`acked_at IS NULL`), kể cả lệnh đã đẩy qua WebSocket; agent thực thi lệnh idempotent theo id lệnh nên lệnh giao trùng chỉ áp dụng một lần.
 - Dependency test client là `httpx2` (TestClient của Starlette 1.x cảnh báo với `httpx`).
+
+## Giới hạn luật ứng dụng
+
+Khi tạo policy (`POST /policy`), Server trả 422 nếu có hơn 500 luật ứng dụng, hoặc `process_name` dài hơn 260 ký tự hoặc chứa `/` hay `\`. Policy đã lưu trước đó không bị ảnh hưởng.

@@ -25,7 +25,7 @@ from ogk_agent import __version__
 from ogk_agent.core.clock import LOCAL_TZ
 from ogk_agent.helper.overlay import format_lock_text
 from ogk_agent.helper.tray import STARTUP_TOAST, format_status
-from ogk_agent.ipc.protocol import encode
+from ogk_agent.ipc.protocol import ProtocolError, encode, validate_blocked
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +113,7 @@ class HelperController:
             "state": self._on_state,
             "warn": self._on_warn,
             "toast": self._on_toast,
+            "blocked": self._on_blocked,
             "shutdown": lambda _m: self._ui.quit(),
         }.get(msg.get("type"))
         if handler is not None:
@@ -167,6 +168,14 @@ class HelperController:
         if self._hello_sent:
             self._send("ack", what="warn_shown")
 
+    def _on_blocked(self, msg: dict) -> None:
+        try:
+            app = validate_blocked(msg)
+        except ProtocolError:
+            log.warning("malformed blocked message ignored")
+            return
+        self._ui.show_blocked(app)
+
     def _on_toast(self, msg: dict) -> None:
         text = msg.get("text")
         if isinstance(text, str) and text:
@@ -195,6 +204,9 @@ class _TkUI:
 
     def show_warning(self, minutes: int) -> None:
         self._overlay.show_warning(minutes)
+
+    def show_blocked(self, app: str) -> None:
+        self._overlay.show_blocked(app)
 
     def set_tooltip(self, text: str) -> None:
         self._tray.set_tooltip(text)

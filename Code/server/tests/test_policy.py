@@ -146,3 +146,29 @@ def test_concurrent_version_clash_maps_to_409(parent_client, child, client, monk
     monkeypatch.undo()
     r = post_policy(parent_client, child)  # session usable after the rollback
     assert r.status_code == 201 and r.json()["version"] == 2
+
+
+def _app_rule(name="game.exe", i=0):
+    return {"process_name": name, "sha256": None, "action": "block", "category": "game"}
+
+
+def test_policy_rejects_more_than_500_app_rules(parent_client, child):
+    rules = make_rules(app_rules=[_app_rule(f"a{i}.exe") for i in range(501)])
+    r = post_policy(parent_client, child, rules)
+    assert r.status_code == 422 and r.json()["error_code"] == "VALIDATION_ERROR"
+
+
+def test_policy_accepts_500_app_rules(parent_client, child):
+    rules = make_rules(app_rules=[_app_rule(f"a{i}.exe") for i in range(500)])
+    assert post_policy(parent_client, child, rules).status_code == 201
+
+
+@pytest.mark.parametrize("name", ["a/b.exe", "a" + chr(92) + "b.exe", "x" * 261])
+def test_policy_rejects_bad_process_name(parent_client, child, name):
+    r = post_policy(parent_client, child, make_rules(app_rules=[_app_rule(name)]))
+    assert r.status_code == 422 and r.json()["error_code"] == "VALIDATION_ERROR"
+
+
+def test_policy_accepts_plain_process_name_260(parent_client, child):
+    rules = make_rules(app_rules=[_app_rule("x" * 260)])
+    assert post_policy(parent_client, child, rules).status_code == 201
