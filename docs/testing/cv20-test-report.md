@@ -88,6 +88,26 @@ otepad.exe` để lấy SHA-256. 2. Phụ huynh tạo policy có luật `block` 
 | KT-33 | Màn hình "Hôm nay em đã dùng gì" | Trên máy trẻ, bấm phải biểu tượng OGK ở khay hệ thống, chọn "Hôm nay em đã dùng gì". | Cửa sổ hiện tổng thời gian, ứng dụng và trang đã dùng, số lần bị chặn bằng câu đơn giản, và "Ai đã đổi quy định của em?". Khớp với Dashboard của phụ huynh. | Chưa chạy trên máy thật | |
 | KT-34 | Màn hình trẻ khi mất mạng | Ngắt mạng, mở lại màn hình. | Hiện dữ liệu lần gần nhất (hoặc "Chưa lấy được dữ liệu" nếu chưa có), không treo. | Chưa chạy | |
 | KT-35 | `domain_query` chỉ có tên miền cấp hai | Vào `vi.wikipedia.org/wiki/Mèo`, chờ 1 phút, xem "Top tên miền" trên Dashboard. | Chỉ có `wikipedia.org`; không URL, không tên miền con. | Chưa chạy trên máy thật | |
+| KT-36 | Ghép đôi thiết bị hiện trên Dashboard | Trên Dashboard bấm "Thêm thiết bị" lấy mã; trên máy trẻ chạy `ogk-agent enroll --server ... --code <mã> --windows-user <tài khoản chuẩn của trẻ> --ca <ca.pem>`; mở "Thiết bị & dữ liệu". | Thiết bị mới xuất hiện với tên máy, trạng thái Online sau khoảng một nhịp heartbeat (60 giây). Dùng lại mã lần hai bị từ chối. | Chưa chạy trên máy thật | |
+
+## 4b. Đối chiếu mã KT của bảng nhóm (`Project_Management.xlsx`, sheet 5) với báo cáo này
+
+Bảng nhóm dùng mã `KT01` đến `KT15` (không có dấu gạch ngang). Báo cáo này dùng `KT-01` đến `KT-36` (có dấu gạch ngang) và nội dung khác. Hai bộ mã **không trùng nghĩa**: khi báo cáo, luôn ghi kèm tên ca. Bảng dưới nối từng mã của nhóm với ca tương ứng ở đây.
+
+| KT nhóm | CV | Ca của nhóm | Ca tương ứng ở báo cáo này | Kiểm tự động | Thủ công trên máy thật |
+|---|---|---|---|---|---|
+| KT03 | CV05 | EnrollDevice, thiết bị hiện trên Dashboard | KT-36 (mới), KT-17 (ghim chứng chỉ) | `tests/test_client.py`, `tests/test_e2e_realtime.py` | Chưa chạy: cần tài khoản Windows chuẩn (xem ghi chú dưới bảng) |
+| KT07 | CV10 | UsageTracking, thời gian dùng được ghi | KT-03 (sai số tối đa 30 giây mỗi giờ) | `tests/test_usage.py`, `tests/test_clock.py` | Chưa chạy |
+| KT08 | CV11 | IdleDetection, rảnh thì không tính | KT-06 (rảnh quá 5 phút) | `tests/test_usage.py` | Chưa chạy (cần chờ 5 phút không thao tác) |
+| KT09 | CV12 | LockScreen, máy khóa | KT-01 (quota 3 phút), KT-02 (lịch 7x48), KT-10 (`lock_now`) | `tests/test_enforcer.py`, `tests/test_quota.py`, `tests/test_schedule.py`, `tests/test_engine.py` | Cửa sổ khóa đã chụp ở chế độ demo (`img/helper-lock-demo.png`); khóa thật chưa chạy |
+| KT12 | CV19 | EventLogging, sự kiện được tạo | KT-22 (một sự kiện mỗi lần), KT-35 (`domain_query`) | `tests/test_sync.py`, `tests/test_store.py` | Phía Server đã kiểm bằng Dashboard (KT-28) |
+| KT04, KT05 | CV06, CV07 | Heartbeat online/offline | KT-09 (tắt mạng rồi bật lại), KT-15 | `tests/test_sync.py`, `tests/test_e2e_realtime.py` | Chưa chạy |
+| KT06 | CV08 | CreatePolicy, chính sách được lưu | KT-31 (điều khiển từ Dashboard) | `tests/test_policy.py` (Server) | Phía Server đã chạy bằng Chrome |
+| KT10, KT11 | CV14 | BlockChrome, BlockDiscord | KT-19 (chặn theo mã băm, đổi tên vẫn bị chặn) | `tests/test_appblock.py`, `tests/test_e2e_appblock.py` | Chưa chạy |
+| KT13, KT14, KT15 | CV17 | Biểu đồ, top ứng dụng, dùng theo ngày | KT-28 (Dashboard hiển thị đúng dữ liệu) | `tests/test_dashboard.py`, `tests/test_reports.py` (Server) | Đã chạy bằng Chrome 2026-12-08 |
+| KT01, KT02 | CV02 | LoginSuccess, AuthAPI | không thuộc báo cáo này (phần TV3) | `tests/test_auth.py` (Server) | không thuộc TV2 |
+
+**Ghi chú KT03 (ghép đôi):** lệnh `ogk-agent enroll` từ chối tài khoản Windows thuộc nhóm Administrators (đúng yêu cầu F5 "tài khoản của trẻ không thuộc nhóm Administrators"). Muốn chạy ca này trên máy thật cần một tài khoản Windows chuẩn dành cho trẻ, cài Service bằng PowerShell quyền quản trị. Đây là lý do ca KT03 của bảng nhóm chưa có minh chứng thật.
 
 ## 5. Ảnh minh họa
 
