@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.config import Settings, get_settings
 from app.database import Base, make_engine
 from app.errors import DomainError
+from app.routers import admin as admin_router
 from app.routers import audit as audit_router
 from app.routers import auth as auth_router
 from app.routers import children as children_router
@@ -47,6 +48,21 @@ async def _lifespan(app: FastAPI):
             pass
 
 
+def _add_missing_columns(engine) -> None:
+    """create_all never alters tables: add the one column later versions need to an older database."""
+    from sqlalchemy import inspect, text
+
+    from sqlalchemy.exc import OperationalError
+
+    if "role" not in {c["name"] for c in inspect(engine).get_columns("parents")}:
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE parents ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'parent'"))
+        except OperationalError:  # another worker added it first
+            if "role" not in {c["name"] for c in inspect(engine).get_columns("parents")}:
+                raise
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(title="OGK Server", lifespan=_lifespan)
@@ -54,6 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = make_engine(settings.database_url)
     app.state.SessionLocal = sessionmaker(bind=app.state.engine, expire_on_commit=False)
     Base.metadata.create_all(app.state.engine)
+    _add_missing_columns(app.state.engine)
     try:
         app.state.private_key = load_private_key(settings)
         fieldcrypt.set_key(fieldcrypt.load_data_key(settings, app.state.engine))
@@ -101,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(requests_router.router)
     app.include_router(reports_router.router)
     app.include_router(audit_router.router)
+    app.include_router(admin_router.router)
     app.include_router(ws_router.router)
     mount_dashboard(app)
 

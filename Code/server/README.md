@@ -155,3 +155,13 @@ Mở `https://<máy-chủ>:8000/` (tự chuyển tới `/dashboard/`). Là các 
 - **Bảo mật:** dùng cookie phiên HttpOnly và token CSRF của API; không lưu token ở `localStorage`. Mọi trang `/dashboard` có `Content-Security-Policy` (`script-src 'self'`, `style-src 'self'`, không nhúng khung), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. Dữ liệu từ máy chủ chỉ được chèn bằng `textContent`; một test tự động cấm `innerHTML`, `eval`, `localStorage` trong mã JavaScript.
 - **Cookie `Secure`:** truy cập bằng HTTPS (xem phần chứng chỉ). Chỉ khi thử cục bộ bằng HTTP mới đặt `OGK_COOKIE_SECURE=false`.
 - `GET /policy/history` trả thêm `rules_json` để trình soạn bắt đầu từ chính sách đang dùng.
+
+## Vai trò và quyền (F5)
+
+| Vai trò | Cách có | Quyền |
+|---|---|---|
+| `parent` | Mặc định khi đăng ký | Toàn quyền với các con của chính mình (kiểm tra sở hữu ở tầng truy vấn) |
+| `child-view` | Mã thiết bị (Bearer) của máy trẻ | Chỉ đọc báo cáo và nhật ký của đúng đứa trẻ đó (`require_reader`) |
+| `admin` | Chỉ do người vận hành cấp trên máy chủ: `python -m app.tools.set_role EMAIL admin` | `GET /admin/accounts` (email, vai trò, bị khóa, số con) và `POST /admin/accounts/{id}/unlock`. Không xem được dữ liệu của trẻ |
+
+Không có API nào để tự nâng quyền và đăng ký không bao giờ cấp `admin` (email không được xác minh, nên không thể dựa vào email để cấp quyền). Tài khoản phải được đăng ký trước, sau đó người vận hành chạy lệnh trên; `... EMAIL parent` hạ quyền và có hiệu lực ngay. Cơ sở dữ liệu cũ tự được thêm cột `parents.role` khi khởi động.

@@ -66,6 +66,18 @@ def register(db: Session, email: str, password: str) -> Parent:
     return parent
 
 
+def set_role(db: Session, email: str, role: str) -> Parent:
+    """Operator action (CLI with database access), never reachable from the network."""
+    if role not in ("parent", "admin"):
+        raise ValueError("role must be parent or admin")
+    parent = db.scalar(select(Parent).where(Parent.email == _normalize(email)))
+    if parent is None:
+        raise LookupError("no such account")
+    parent.role = role
+    db.commit()
+    return parent
+
+
 def login(db: Session, email: str, password: str, ip: str | None) -> tuple[Parent, str, str]:
     invalid = DomainError(401, "INVALID_CREDENTIALS", "Invalid email or password")
     parent = db.scalar(select(Parent).where(Parent.email == _normalize(email)))

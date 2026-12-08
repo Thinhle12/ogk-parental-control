@@ -92,3 +92,18 @@ def test_zero_false_positives_on_20_education_domains():
     edu = names("dns_education_20.txt")
     assert len(edu) == 20
     assert [d for d in edu if decide_domain(d, []) == Decision.block] == []
+
+
+def test_simulated_neutral_domains_blocked_by_rule_and_not_without_one():
+    sim = names("dns_simulated_10.txt")
+    assert len(sim) == 10 and all(d.endswith(".ogk.invalid") for d in sim)  # neutral, never real content
+    assert all(decide_domain(d, []) == Decision.allow for d in sim)
+    assert all(decide_domain(d, [r(d)]) == Decision.block for d in sim)
+
+
+def test_appendix_group_sizes_behave_by_default():
+    ent, game = cats.CATEGORY_DOMAINS["entertainment"][:10], cats.CATEGORY_DOMAINS["game"][:7]
+    social, doh = cats.CATEGORY_DOMAINS["social"][:8], list(cats.DOH_DOMAINS[:5])
+    assert [d for d in ent + game if decide_domain(d, []) == Decision.block] == []
+    assert all(decide_domain(d, []) == Decision.block for d in [*social, *doh])
+    assert len(ent) == 10 and len(game) == 7 and len(social) == 8 and len(doh) == 5
