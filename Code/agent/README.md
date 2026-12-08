@@ -152,3 +152,9 @@ Khi thiết bị đã ghép và service chạy (không phải `--dev`), Agent m�
 - **Cấu hình cũ** được lưu ở `%ProgramData%\OGK\db\dns_saved.json`. Lệnh cứu hộ: `ogk-agent dns-restore` (Administrator). Chuyển tiếp dùng DNS cũ của máy, rồi `1.1.1.1`, `8.8.8.8` (máy chủ không trả lời bị bỏ qua 30 giây). Proxy cũng nghe ở `::1`; nếu không mở được cổng IPv6 thì Agent không đổi DNS IPv6. Việc đặt và trả DNS dùng một lần chạy PowerShell cho tất cả card mạng; bản sao lưu `dns_saved.json.bak` phòng khi tệp trạng thái bị xóa. Proxy tự dựng lại nếu ngừng trả lời. Giới hạn đã biết: nếu `domain_rules` cho phép một tên miền cha như `cloudflare.com` thì các tên miền con DoH của nó cũng được phép.
 - **Chỉ tiêu:** bộ 50 tên miền kiểm thử (`tests/data/dns_blocked_50.txt`) bị chặn 100%, 0 dương tính giả trên 20 tên miền giáo dục (`tests/data/dns_education_20.txt`); cả hai là test tự động.
 - **Không làm:** lọc theo nội dung trang, truy cập bằng địa chỉ IP trực tiếp, VPN, tên miền người lớn (không có trong bảng, trong mã hay trong dữ liệu thử).
+
+## 10. Màn hình cho trẻ và sự kiện tên miền (SP7)
+
+- Biểu tượng khay hệ thống có mục **"Hôm nay em đã dùng gì"**. Helper gửi `view_today` qua pipe; Service lấy `/reports/summary` và `/audit` bằng mã thiết bị (nhớ 5 phút, mất mạng thì dùng bản gần nhất) và trả `today`. Cửa sổ chỉ hiện chữ thuần, không có đường nào chạy mã từ dữ liệu.
+- DNS proxy ghi `domain_query` (tên được phép) và `blocked_domain` (tên bị chặn) với chủ đề là **tên miền cấp hai** (`vi.wikipedia.org` thành `wikipedia.org`). Mỗi tên một sự kiện mỗi 60 giây (`domain_query`) hoặc 30 giây (`blocked_domain`); toàn bộ tối đa 30 sự kiện mỗi phút. Không bao giờ ghi URL.
+- `PRIVACY.md` ở gốc kho mã liệt kê từng trường dữ liệu; test `test_privacy_doc.py` bắt buộc mọi cột của Server và Agent phải có trong đó.

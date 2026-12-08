@@ -480,3 +480,19 @@ def test_pipe_accepts_client_in_expected_session(client_factory, name):
         assert wait_for(lambda: srv.latest_report() is not None)
     finally:
         srv.stop()
+
+
+@win_only
+def test_view_today_calls_hook_and_is_not_a_report(name):
+    calls = []
+    srv = PipeServer(None, name=name, on_view_today=lambda: calls.append(1))
+    srv.start()
+    try:
+        c = PipeClient(name=name, verify_server=False)
+        c.connect(timeout_sec=3)
+        c.send(encode("view_today"))
+        assert wait_for(lambda: calls == [1])
+        assert srv.latest_report() is None
+        c.close()
+    finally:
+        srv.stop()

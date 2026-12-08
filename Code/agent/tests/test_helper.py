@@ -605,3 +605,22 @@ def test_helper_ignores_malformed_blocked(app):
     ctl, ui, _ = make_controller()
     ctl.on_message({"v": 1, "type": "blocked", "app": app})
     assert ui.named("show_blocked") == []
+
+
+def test_helper_shows_today_data():
+    ctl, ui, _ = make_controller()
+    data = {"v": 1, "type": "today", "ok": True, "total_sec": 60, "blocked": 0, "apps": [], "domains": [], "audit": []}
+    ctl.on_message(data)
+    assert ui.named("show_today") == [("show_today", {"ok": True, "total_sec": 60, "blocked": 0, "apps": [], "domains": [], "audit": []})]
+
+
+def test_helper_ignores_malformed_today():
+    ctl, ui, _ = make_controller()
+    ctl.on_message({"v": 1, "type": "today", "ok": True, "total_sec": -5})
+    assert ui.named("show_today") == []
+
+
+def test_helper_requests_today_over_the_pipe():
+    ctl, ui, sent = make_controller()
+    ctl.request_today()
+    assert sent and sent[-1]['type'] == 'view_today'

@@ -346,3 +346,22 @@ def test_ensure_fresh_token_refresh_rejected(tmp_path, error_code, exc):
                                  transport=_refresh_transport(calls, 401, error_code)), st)
     with pytest.raises(exc):
         api.ensure_fresh_token()
+
+
+def test_get_json_uses_device_token_and_reads_own_child(server, enrolled, store):
+    from ogk_agent.net.client import ApiClient
+    api = ApiClient(server, store)
+    s = api.get_json(f"/reports/summary?child_id={enrolled.child_id}&range=day")
+    assert "top_apps" in s and "blocked_count" in s
+    with pytest.raises(ApiError):
+        api.get_json(f"/reports/summary?child_id={enrolled.child_id + 99}&range=day")
+
+
+def test_today_provider_against_real_server(server, enrolled, store):
+    import json as _json
+    from ogk_agent.net.client import ApiClient
+    from ogk_agent.service.today import TodayProvider
+    sent = []
+    api = ApiClient(server, store)
+    TodayProvider(api.get_json, enrolled.child_id, lambda b: sent.append(_json.loads(b)), lambda: 0.0, run_async=False).request()
+    assert sent[0]["ok"] is True and sent[0]["type"] == "today"

@@ -14,8 +14,8 @@ MAX_LINE_BYTES = 4096
 MAX_IDLE_SEC = 10**7
 MAX_FG_PROCESS_LEN = 260
 
-SERVICE_TO_HELPER = {"state", "warn", "toast", "shutdown", "blocked"}
-HELPER_TO_SERVICE = {"hello", "report", "ack"}
+SERVICE_TO_HELPER = {"state", "warn", "toast", "shutdown", "blocked", "today"}
+HELPER_TO_SERVICE = {"hello", "report", "ack", "view_today"}
 _ALL_TYPES = SERVICE_TO_HELPER | HELPER_TO_SERVICE
 
 
@@ -31,6 +31,8 @@ def encode(msg_type: str, **fields: Any) -> bytes:
         raise ProtocolError("'v' and 'type' are reserved fields")
     if msg_type == "blocked":
         validate_blocked(fields)
+    elif msg_type == "today":
+        validate_today(fields)
     body = json.dumps(
         {"v": VERSION, "type": msg_type, **fields},
         ensure_ascii=False,
@@ -67,6 +69,49 @@ def validate_blocked(msg: dict) -> str:
     if not isinstance(app, str) or not 0 < len(app) <= MAX_FG_PROCESS_LEN:
         raise ProtocolError("invalid app")
     return app
+
+
+MAX_TODAY_ITEMS = 5
+MAX_TODAY_NAME = 60
+
+
+def _bounded_int(v, hi: int) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= hi:
+        raise ProtocolError("invalid number")
+    return v
+
+
+def _pairs(v, kinds: tuple[type, ...], lens: tuple[int, ...]) -> list[list]:
+    if not isinstance(v, list) or len(v) > MAX_TODAY_ITEMS:
+        raise ProtocolError("invalid list")
+    out = []
+    for row in v:
+        if not isinstance(row, list) or len(row) != len(kinds):
+            raise ProtocolError("invalid row")
+        for cell, kind, ln in zip(row, kinds, lens, strict=True):
+            if kind is str and (not isinstance(cell, str) or len(cell) > ln):
+                raise ProtocolError("invalid text")
+            if kind is int:
+                _bounded_int(cell, ln)
+        out.append(list(row))
+    return out
+
+
+def validate_today(msg: dict) -> dict:
+    """The child's 'today' data from the service, checked and normalised (never trusted as is)."""
+    ok = msg.get("ok")
+    if not isinstance(ok, bool):
+        raise ProtocolError("invalid ok")
+    if not ok:
+        return {"ok": False}
+    return {
+        "ok": True,
+        "total_sec": _bounded_int(msg.get("total_sec"), 86400 * 8),
+        "blocked": _bounded_int(msg.get("blocked"), 10_000_000),
+        "apps": _pairs(msg.get("apps"), (str, int), (MAX_TODAY_NAME, 86400 * 8)),
+        "domains": _pairs(msg.get("domains"), (str, int), (MAX_TODAY_NAME, 10_000_000)),
+        "audit": _pairs(msg.get("audit"), (str, str, str), (40, 20, MAX_TODAY_NAME)),
+    }
 
 
 def validate_report(msg: dict) -> tuple[int, str | None]:

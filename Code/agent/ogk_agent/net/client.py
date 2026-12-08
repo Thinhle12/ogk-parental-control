@@ -243,6 +243,17 @@ class ApiClient:
             dev = self._store.get_device()
         return dev.access_token
 
+    def get_json(self, path: str) -> dict:
+        """GET a JSON document with the device token (the child's own report and audit)."""
+        r = self._call("GET", path)
+        try:
+            d = r.json()
+        except ValueError as e:
+            raise NetworkError("malformed response") from e
+        if not isinstance(d, dict):
+            raise NetworkError("malformed response")
+        return d
+
     def get_policy(self) -> PolicyEnvelope | None:
         r = self._call("GET", "/policy/current", ok_404=True)
         if r is None:

@@ -120,8 +120,10 @@ class PipeServer:
         allowed_client_exe: Path | None,
         name: str = PIPE_NAME,
         expected_session: Callable[[], int | None] | None = None,
+        on_view_today: Callable[[], None] | None = None,
     ) -> None:
         self._name = name
+        self._on_view_today = on_view_today
         # Current child console session id (None = unknown: no session check).
         self._expected_session = expected_session
         self._allowed = _norm_path(allowed_client_exe) if allowed_client_exe is not None else None
@@ -413,6 +415,9 @@ class PipeServer:
                 with self._state_lock:
                     self._hello_at = now
                     self._hello_sid = sid if isinstance(sid, int) and not isinstance(sid, bool) else None
+            elif kind == "view_today":
+                if self._on_view_today is not None:
+                    self._on_view_today()  # must return quickly: the provider works on its own thread
             elif kind == "ack" and msg.get("what") == "lock_shown":
                 with self._state_lock:
                     self._lock_ack_at = now
