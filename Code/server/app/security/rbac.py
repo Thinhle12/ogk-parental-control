@@ -40,6 +40,13 @@ def require_parent(request: Request, db: Session = Depends(get_db)) -> Parent:
     return parent
 
 
+def require_admin(parent: Parent = Depends(require_parent)) -> Parent:
+    """Role check on the server, not just hidden buttons: only ``admin`` accounts pass."""
+    if parent.role != "admin":
+        raise DomainError(403, "FORBIDDEN", "Admin role required")
+    return parent
+
+
 def bearer_token(headers: Mapping[str, str]) -> str | None:
     """The token of an `Authorization: Bearer <token>` header (HTTP or WebSocket), else None."""
     scheme, _, token = headers.get("Authorization", "").partition(" ")

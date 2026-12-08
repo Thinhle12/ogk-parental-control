@@ -54,13 +54,14 @@ def _normalize(email: str) -> str:
     return email.strip().lower()
 
 
-def register(db: Session, email: str, password: str) -> Parent:
+def register(db: Session, email: str, password: str, admin_emails: str = "") -> Parent:
     email = _normalize(email)
     if len(password) < MIN_PASSWORD_LEN:
         raise DomainError(422, "PASSWORD_TOO_SHORT", f"Password must be at least {MIN_PASSWORD_LEN} characters")
     if db.scalar(select(Parent).where(Parent.email == email)) is not None:
         raise DomainError(409, "EMAIL_TAKEN", "Email already registered")
-    parent = Parent(email=email, password_hash=hash_password(password))
+    is_admin = email in {_normalize(e) for e in admin_emails.split(",") if e.strip()}
+    parent = Parent(email=email, password_hash=hash_password(password), role="admin" if is_admin else "parent")
     db.add(parent)
     db.commit()
     return parent

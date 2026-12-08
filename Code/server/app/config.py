@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     cookie_secure: bool = True
     retention_days: int = 90
     login_rate_limit: int = 20
+    # Comma-separated e-mails that become admin at registration. There is no API to self-promote.
+    admin_emails: str = ""
 
 
 @lru_cache

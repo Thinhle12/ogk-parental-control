@@ -28,6 +28,7 @@ Ví dụ: khi trẻ vào `vi.wikipedia.org/wiki/Mèo`, chỉ có `wikipedia.org`
 |---|---|---|---|
 | `parents.id` | Khóa nội bộ | Đến khi xóa tài khoản | QT |
 | `parents.email` | Tên đăng nhập của phụ huynh | Đến khi xóa tài khoản | PH, QT |
+| `parents.role` | Phân quyền: `parent` (mặc định) hoặc `admin` (chỉ quản lý tài khoản, không xem dữ liệu của trẻ) | Đến khi xóa tài khoản | QT |
 | `parents.password_hash` | Xác thực mật khẩu (chỉ lưu băm, không lưu mật khẩu) | Đến khi xóa tài khoản | QT |
 | `parents.failed_login_count` | Chống dò mật khẩu: đếm lần sai liên tiếp | Đến khi xóa tài khoản | QT |
 | `parents.locked_until` | Khóa tạm tài khoản sau nhiều lần sai | Đến khi xóa tài khoản | QT |

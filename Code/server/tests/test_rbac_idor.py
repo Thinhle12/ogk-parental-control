@@ -43,7 +43,8 @@ DEVICE_WRITES = {
 # Parent writes that take no foreign resource id (they only create resources owned by the caller).
 OWN_RESOURCE_WRITES = {("POST", "/children")}
 EXEMPT_PREFIXES = ("/auth/",)
-EXEMPT = {("POST", "/enroll/claim"), ("POST", "/enroll/refresh")}
+# Admin routes are role-gated (not owner-gated); tests/test_admin.py proves parent -> 403.
+EXEMPT = {("POST", "/enroll/claim"), ("POST", "/enroll/refresh"), ("POST", "/admin/accounts/{parent_id}/unlock")}
 
 
 def _fmt(template: str, world: dict) -> str:
