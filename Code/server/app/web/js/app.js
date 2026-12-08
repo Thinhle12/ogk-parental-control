@@ -29,7 +29,9 @@ setUnauthorizedHandler(() => { if (loggedIn) showLogin(); });
 
 const TABS = [["overview", "Tổng quan"], ["policy", "Chính sách"], ["devices", "Thiết bị & dữ liệu"], ["audit", "Nhật ký"]];
 
-async function childPage(id, tab) {
+let renderSeq = 0;
+
+async function childPage(id, tab, seq) {
   clear(root);
   let kids;
   try {
@@ -37,6 +39,7 @@ async function childPage(id, tab) {
   } catch {
     return;
   }
+  if (seq !== renderSeq) return; // a newer navigation started while we waited
   const child = kids.find((k) => String(k.id) === id);
   if (!child) {
     root.append(h("p", { class: "err" }, "Không tìm thấy con này"), h("a", { href: "#/children" }, "Quay lại"));
@@ -52,6 +55,7 @@ async function childPage(id, tab) {
 }
 
 async function route() {
+  const seq = ++renderSeq;
   const m = location.hash.match(/^#\/child\/(\d+)\/(overview|policy|devices|audit)$/);
   if (!loggedIn) {
     try {
@@ -63,7 +67,8 @@ async function route() {
       return;
     }
   }
-  if (m) await childPage(m[1], m[2]);
+  if (seq !== renderSeq) return;
+  if (m) await childPage(m[1], m[2], seq);
   else await childrenView(root);
 }
 

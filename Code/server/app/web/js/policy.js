@@ -1,6 +1,10 @@
 import { h, clear, toast } from "./dom.js";
 import { get, post, ApiError } from "./api.js";
 
+// One listener for the whole page life, not one per render.
+let stopPaint = () => {};
+window.addEventListener("mouseup", () => stopPaint());
+
 const CATS = ["education", "entertainment", "social", "game", "restricted", "uncategorized"];
 const CAT_VI = { education: "Giáo dục", entertainment: "Giải trí", social: "Mạng xã hội", game: "Trò chơi", restricted: "Không phù hợp lứa tuổi", uncategorized: "Chưa phân loại" };
 const DAYS = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
@@ -43,6 +47,7 @@ export async function policyView(box, childId) {
   const sched = rules.weekly_schedule.map((r) => r.slice());
   let paint = null;
   const cells = [];
+  stopPaint = () => { paint = null; };
   const grid = h("table", { class: "sched", on: { mouseleave: () => { paint = null; } } },
     h("thead", {}, h("tr", {}, h("th", {}), Array.from({ length: 24 }, (_, hr) => h("th", { colspan: "2" }, hr % 3 === 0 ? String(hr) : "")))),
     h("tbody", {}, DAYS.map((d, di) => h("tr", {}, h("th", {}, d), sched[di].map((on, si) => {
@@ -53,7 +58,6 @@ export async function policyView(box, childId) {
       cells.push(td);
       return td;
     })))));
-  window.addEventListener("mouseup", () => { paint = null; });
 
   const appRows = rules.app_rules.map((r) => ({ ...r }));
   const domRows = rules.domain_rules.map((r) => ({ ...r }));
@@ -83,8 +87,12 @@ export async function policyView(box, childId) {
 
   const save = h("button", { class: "pri", type: "button", on: { click: async () => {
     err.textContent = "";
+    const quotas = [wd, we].map((i) => (i.value.trim() === "" ? NaN : Number(i.value)));
+    if (quotas.some((q) => !Number.isInteger(q) || q < 0 || q > 1440)) { err.textContent = "Giờ tối đa phải là số phút từ 0 đến 1440"; return; }
+    if (quotas.includes(0) && !confirm("Một trong hai giá trị là 0 phút: con sẽ không được dùng máy vào những ngày đó. Tiếp tục?")) return;
+    save.disabled = true;
     const next = {
-      daily_quota: { weekday_minutes: Number(wd.value), weekend_minutes: Number(we.value) },
+      daily_quota: { weekday_minutes: quotas[0], weekend_minutes: quotas[1] },
       weekly_schedule: sched, app_rules: appRows, domain_rules: domRows,
       safe_search_enforced: safe.checked, offline_fallback: fb.value, offline_fallback_after_days: Number(fbDays.value),
     };
@@ -94,6 +102,7 @@ export async function policyView(box, childId) {
       policyView(box, childId);
     } catch (ex) {
       err.textContent = ex instanceof ApiError ? ex.message : "Có lỗi xảy ra";
+      save.disabled = false;
     }
   } } }, "Lưu chính sách mới");
 

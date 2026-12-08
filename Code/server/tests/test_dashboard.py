@@ -34,7 +34,9 @@ def test_dashboard_index_is_html(client):
 
 def test_no_path_traversal_out_of_web_dir(client):
     assert client.get("/dashboard/..%2f..%2fconfig.py").status_code == 404
-    assert client.get("/dashboard/../main.py").status_code in (404, 307, 200) and "create_app" not in client.get("/dashboard/../main.py").text
+    for p in ("/dashboard/%2e%2e/main.py", "/dashboard/..%5cmain.py", "/dashboard/js/../../main.py"):
+        r = client.get(p)
+        assert "create_app" not in r.text, p
 
 
 def test_html_has_no_inline_script_style_or_handlers():
