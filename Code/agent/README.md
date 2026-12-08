@@ -134,7 +134,7 @@ Agent quét mọi tiến trình của tài khoản trẻ mỗi giây và tắt t
 - **Chế độ danh sách chặn:** tiến trình không khớp luật nào thì được chạy.
 - **Khớp theo mã băm:** luật có `sha256` so với SHA-256 của tệp thực thi, nên đổi tên `notepad.exe` thành `game.exe` vẫn bị nhận ra. Luật chỉ có tên so không phân biệt hoa thường. Luật mã băm thắng luật chỉ có tên. `block` thắng `allow` khi cùng mã băm. Mã băm đổi theo phiên bản ứng dụng, nên luật chỉ khớp đúng phiên bản đó.
 - **Lấy mã băm:** `ogk-agent hash <đường-dẫn>` in `sha256:` và `name:`.
-- **Không bao giờ đụng vào:** tiến trình của tài khoản khác (kể cả SYSTEM), và 19 tiến trình hệ thống như `explorer.exe`, `svchost.exe`, `ogk-agent.exe` (luật nhắm vào chúng bị bỏ qua, log WARNING).
+- **Không bao giờ đụng vào:** tiến trình của tài khoản khác (kể cả SYSTEM), và 19 tên tiến trình hệ thống như `explorer.exe`, `svchost.exe`, `ogk-agent.exe`, **chỉ khi tệp nằm trong thư mục Windows hoặc thư mục cài Agent** (luật chỉ có tên nhắm vào chúng bị bỏ qua, log WARNING). Bản sao đổi tên thành `explorer.exe` ở thư mục khác vẫn bị luật mã băm chặn. Tiến trình không đọc được đường dẫn thì không bị tắt. Python đang chạy Agent (chế độ phát triển) luôn được bảo vệ. Mã băm lỗi tạm thời được thử lại sau 30 giây.
 - **Tệp lớn hơn 256 MB** không được băm (chỉ khớp theo tên). Luật mã băm chờ tối đa 5 giây để có mã băm, sau đó coi như không khớp.
 - **Khi chặn:** tắt tiến trình, ghi sự kiện `blocked_app` (chỉ tên tệp), gửi tin `blocked` cho tiến trình phụ để hiện cửa sổ giải thích. Mỗi ứng dụng chỉ một sự kiện và một cửa sổ trong 30 giây, nhưng vẫn bị tắt mỗi lần mở.
 - **Quyền riêng tư:** chỉ đọc tên tệp, đường dẫn và mã băm của tệp thực thi. Không đọc tiêu đề cửa sổ hay dòng lệnh.

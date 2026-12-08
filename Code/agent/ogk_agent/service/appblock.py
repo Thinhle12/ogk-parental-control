@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 
 SCAN_SEC = 1.0
 HASH_WAIT_SEC = 5.0
+HASH_RETRY_SEC = 30.0
 MAX_PENDING_NOTICES = 5
 
 
@@ -54,7 +55,7 @@ class AppBlocker:
         self._first_seen: dict[tuple[int, float], float] = {}
         self._hash_q: queue.Queue[str] = queue.Queue()
         self._queued: set[str] = set()
-        self._unhashable: set[str] = set()
+        self._failed: dict[str, float] = {}
 
     # --- policy ---------------------------------------------------------------------
 
@@ -83,9 +84,19 @@ class AppBlocker:
 
     def _want_hash(self, proc: ProcInfo) -> None:
         path = proc.exe_path
-        if path and path not in self._queued and path not in self._unhashable:
+        if path and path not in self._queued and not self._recently_failed(path):
             self._queued.add(path)
             self._hash_q.put(path)
+
+    def _recently_failed(self, path: str) -> bool:
+        """A failed hash is retried after HASH_RETRY_SEC (transient lock, torn read)."""
+        t = self._failed.get(path)
+        if t is None:
+            return False
+        if self._mono() - t >= HASH_RETRY_SEC:
+            self._failed.pop(path, None)
+            return False
+        return True
 
     def drain_hashes(self) -> None:
         """Hash every queued path (the worker thread loops on this; tests call it directly)."""
@@ -95,7 +106,7 @@ class AppBlocker:
             except queue.Empty:
                 return
             if self._cache.compute(path) is None:
-                self._unhashable.add(path)
+                self._failed[path] = self._mono()
             self._queued.discard(path)
 
     def _hash_loop(self, stop: threading.Event) -> None:
@@ -106,17 +117,17 @@ class AppBlocker:
                 continue
             try:
                 if self._cache.compute(path) is None:
-                    self._unhashable.add(path)
+                    self._failed[path] = self._mono()
             except Exception:  # noqa: BLE001
                 log.exception("hashing failed")
-                self._unhashable.add(path)
+                self._failed[path] = self._mono()
             finally:
                 self._queued.discard(path)
 
     # --- scanning -------------------------------------------------------------------
 
     def _hash_expected(self, proc: ProcInfo, mono: float) -> bool:
-        if not proc.exe_path or proc.exe_path in self._unhashable:
+        if not proc.exe_path or self._recently_failed(proc.exe_path):
             return False
         first = self._first_seen.setdefault((proc.pid, proc.create_time), mono)
         return mono - first < HASH_WAIT_SEC

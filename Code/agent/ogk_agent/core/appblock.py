@@ -1,6 +1,7 @@
 """Pure app-rule matching (spec 4.1): no psutil, no Windows, no I/O."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -12,6 +13,41 @@ PROTECTED_NAMES = frozenset({
     "shellexperiencehost.exe", "textinputhost.exe", "taskhostw.exe", "fontdrvhost.exe",
     "conhost.exe", "svchost.exe", "services.exe", "lsass.exe", "ogk-agent.exe", "ogk-helper.exe",
 })
+
+
+_trusted_paths: frozenset[str] = frozenset()
+_trusted_dirs: frozenset[str] = frozenset()
+
+
+def _norm(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path)) if path else ""
+
+
+def configure_trust(exact_paths: set[str], dirs: set[str]) -> None:
+    """Executables never killed: exact paths (dev Python, the Agent) and whole install dirs."""
+    global _trusted_paths, _trusted_dirs
+    _trusted_paths = frozenset(_norm(p) for p in exact_paths)
+    _trusted_dirs = frozenset(_norm(d) for d in dirs)
+
+
+def _system_dir() -> str:
+    return _norm(os.environ.get("SystemRoot", r"C:\Windows"))
+
+
+def is_protected(name: str, exe_path: str) -> bool:
+    """A protected *name* only counts in a trusted location, so a renamed copy cannot hide.
+
+    Unknown path (access denied) is protected: never kill what we cannot identify.
+    """
+    path = _norm(exe_path)
+    if path and path in _trusted_paths:
+        return True
+    if name.lower() not in PROTECTED_NAMES:
+        return False
+    if not path:
+        return True
+    parent = os.path.dirname(path)
+    return parent == _system_dir() or parent.startswith(_system_dir() + os.sep) or parent in _trusted_dirs
 
 
 @dataclass(frozen=True)
@@ -35,7 +71,7 @@ def effective_rules(rules: list[AppRule]) -> tuple[list[AppRule], list[str]]:
     dropped: list[str] = []
     for r in rules:
         name = r.process_name.lower()
-        if name in PROTECTED_NAMES:
+        if not r.sha256 and name in PROTECTED_NAMES:
             dropped.append(name)
         else:
             kept.append(r)
@@ -44,7 +80,7 @@ def effective_rules(rules: list[AppRule]) -> tuple[list[AppRule], list[str]]:
 
 def decide(rules: list[AppRule], proc: ProcInfo, hash_expected: bool) -> Verdict:
     name = proc.name.lower()
-    if name in PROTECTED_NAMES:
+    if is_protected(name, proc.exe_path):
         return Verdict.allow
     sha_rules = [r for r in rules if r.sha256]
     if proc.sha256 is not None:

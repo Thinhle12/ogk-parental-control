@@ -198,3 +198,20 @@ def test_scan_exception_does_not_stop_run():
     finally:
         mod.SCAN_SEC = old
     assert not t.is_alive() and e.killed
+
+
+def test_hash_failure_is_retried_after_ttl_not_forever(tmp_path):
+    f = tmp_path / "late.exe"
+    e = Env([rule("n.exe", sha=H)])
+    e.src.procs = [P(1, "late.exe", path=str(f))]
+    e.b.scan_once()
+    e.b.drain_hashes()  # file missing: first hash attempt fails
+    f.write_bytes(b"now exists")
+    e.t = 1.0
+    e.b.scan_once()
+    e.b.drain_hashes()
+    assert e.cache.get(str(f)) is None  # still inside the retry window
+    e.t = 40.0
+    e.b.scan_once()
+    e.b.drain_hashes()
+    assert e.cache.get(str(f)) is not None

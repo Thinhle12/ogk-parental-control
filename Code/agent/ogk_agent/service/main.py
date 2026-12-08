@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import ssl
+import sys
 import threading
 import time
 from typing import Callable
@@ -21,6 +22,7 @@ from ogk_agent.net.pinning import (
 )
 from ogk_agent.net.realtime import RealtimeClient
 from ogk_agent.net.sync import Syncer, SyncOutcome
+from ogk_agent.core.appblock import configure_trust
 from ogk_agent.service.appblock import AppBlocker
 from ogk_agent.service.engine import AgentEngine
 from ogk_agent.service.procscan import HashCache, PsutilSource, resolve_owner
@@ -201,6 +203,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         target=_sync_loop, args=(syncer, stop, wake), name="ogk-sync", daemon=True
     )
     sync_thread.start()
+    configure_trust({sys.executable}, {str(paths.HELPER_EXE.parent)})
     sids, names = resolve_owner(device.windows_user)
     cache = HashCache()
     blocker = AppBlocker(store, PsutilSource(sids, names, cache), cache, pipe, engine.emit,
