@@ -22,8 +22,13 @@ from ogk_agent.net.pinning import (
 )
 from ogk_agent.net.realtime import RealtimeClient
 from ogk_agent.net.sync import Syncer, SyncOutcome
+from ogk_shared.enums import EventType
+
 from ogk_agent.core.appblock import configure_trust
+from ogk_agent.core.usage import EventDraft
 from ogk_agent.service.appblock import AppBlocker
+from ogk_agent.service.dns import DnsService
+from ogk_agent.service.dnsconfig import PowerShellNet
 from ogk_agent.service.engine import AgentEngine
 from ogk_agent.service.procscan import HashCache, PsutilSource, resolve_owner
 from ogk_agent.service.session import WtsSessions
@@ -210,6 +215,14 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
                          tclock.now, time.monotonic)
     appblock_thread = threading.Thread(target=blocker.run, args=(stop,), name="ogk-appblock", daemon=True)
     appblock_thread.start()
+    dns_thread = None
+    if not dev:  # dev/run-console never touches the machine's DNS
+        dns = DnsService(
+            store, PowerShellNet(), paths.DB_DIR / "dns_saved.json",
+            lambda name: engine.emit(EventDraft(EventType.blocked_domain, tclock.now(), name)),
+        )
+        dns_thread = threading.Thread(target=dns.run, args=(stop,), name="ogk-dns", daemon=True)
+        dns_thread.start()
     realtime_thread = None
     if api is None:
         log.error("realtime channel not started: %s", syncer.message)
@@ -251,6 +264,8 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
             if realtime_thread.is_alive():
                 log.warning("realtime thread did not stop within %ss", REALTIME_JOIN_SEC)
         appblock_thread.join(2)
+        if dns_thread is not None:
+            dns_thread.join(30)  # restoring DNS runs PowerShell; give it time
         sync_thread.join(SYNC_JOIN_SEC)
         if sync_thread.is_alive():
             log.warning("sync thread did not stop within %ss", SYNC_JOIN_SEC)

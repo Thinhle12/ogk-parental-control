@@ -139,3 +139,16 @@ Agent quét mọi tiến trình của tài khoản trẻ mỗi giây và tắt t
 - **Khi chặn:** tắt tiến trình, ghi sự kiện `blocked_app` (chỉ tên tệp), gửi tin `blocked` cho tiến trình phụ để hiện cửa sổ giải thích. Mỗi ứng dụng chỉ một sự kiện và một cửa sổ trong 30 giây, nhưng vẫn bị tắt mỗi lần mở.
 - **Quyền riêng tư:** chỉ đọc tên tệp, đường dẫn và mã băm của tệp thực thi. Không đọc tiêu đề cửa sổ hay dòng lệnh.
 - **Giới hạn:** một ứng dụng bị chặn có thể sống tối đa khoảng 1 giây trước khi bị tắt. Không dùng Image File Execution Options hay AppLocker. Chưa có chế độ danh sách cho phép. Phân loại 6 nhóm và DNS proxy thuộc sub-project sau.
+
+## 9. Lọc website bằng DNS proxy (SP5)
+
+Khi thiết bị đã ghép và service chạy (không phải `--dev`), Agent mở một DNS proxy tại `127.0.0.1:53` (UDP và TCP) và đặt DNS mọi card mạng về `127.0.0.1` / `::1`. `run-console --dev` không bao giờ đổi DNS.
+
+- **Quyết định một tên miền:** luật `domain_rules` của policy (khớp cả tên miền con; luật cụ thể hơn thắng; `block` thắng khi cùng độ cụ thể), rồi bảng phân loại có sẵn (`core/dnscategories.py`, 242 mục, 6 nhóm), rồi mặc định cho phép. Nhóm bị chặn mặc định là `restricted` (cờ bạc) và `social` (mạng xã hội); `uncategorized` được phép. Nới lỏng một trang bằng luật `allow` trong `domain_rules`.
+- **Tên bị chặn** trả `0.0.0.0` (AAAA trả `::`), không phải NXDOMAIN. Chỉ tên miền bị chặn được ghi thành sự kiện `blocked_domain` (mỗi tên một sự kiện trong 30 giây); tên được phép không bao giờ được ghi.
+- **SafeSearch** (khi `safe_search_enforced`): Google (kể cả `google.com.vn`), Bing, YouTube và DuckDuckGo được trả CNAME tới `forcesafesearch.google.com`, `strict.bing.com`, `restrict.youtube.com`, `safe.duckduckgo.com`.
+- **DNS-over-HTTPS:** tên miền các dịch vụ DoH phổ biến bị chặn. Giới hạn đã biết: VPN do trẻ cài, hoặc trình duyệt dùng thẳng địa chỉ IP của DoH, vẫn vòng qua được.
+- **Mở khi lỗi (fail-open):** mỗi 30 giây Agent gửi một truy vấn thử tới proxy. Proxy không trả lời thì DNS các card mạng được trả về cấu hình trước đó cho đến khi proxy trả lời lại. Cổng 53 bị chiếm thì Agent không đổi DNS và thử lại sau 30 giây. Thiết bị bị thu hồi hoặc dịch vụ dừng/gỡ cũng trả DNS về cũ.
+- **Cấu hình cũ** được lưu ở `%ProgramData%\OGK\db\dns_saved.json`. Lệnh cứu hộ: `ogk-agent dns-restore` (Administrator). Chuyển tiếp dùng DNS cũ của máy, rồi `1.1.1.1`, `8.8.8.8` (máy chủ không trả lời bị bỏ qua 30 giây). Proxy cũng nghe ở `::1`; nếu không mở được cổng IPv6 thì Agent không đổi DNS IPv6. Việc đặt và trả DNS dùng một lần chạy PowerShell cho tất cả card mạng; bản sao lưu `dns_saved.json.bak` phòng khi tệp trạng thái bị xóa. Proxy tự dựng lại nếu ngừng trả lời. Giới hạn đã biết: nếu `domain_rules` cho phép một tên miền cha như `cloudflare.com` thì các tên miền con DoH của nó cũng được phép.
+- **Chỉ tiêu:** bộ 50 tên miền kiểm thử (`tests/data/dns_blocked_50.txt`) bị chặn 100%, 0 dương tính giả trên 20 tên miền giáo dục (`tests/data/dns_education_20.txt`); cả hai là test tự động.
+- **Không làm:** lọc theo nội dung trang, truy cập bằng địa chỉ IP trực tiếp, VPN, tên miền người lớn (không có trong bảng, trong mã hay trong dữ liệu thử).
