@@ -14,7 +14,7 @@ MAX_LINE_BYTES = 4096
 MAX_IDLE_SEC = 10**7
 MAX_FG_PROCESS_LEN = 260
 
-SERVICE_TO_HELPER = {"state", "warn", "toast", "shutdown"}
+SERVICE_TO_HELPER = {"state", "warn", "toast", "shutdown", "blocked"}
 HELPER_TO_SERVICE = {"hello", "report", "ack"}
 _ALL_TYPES = SERVICE_TO_HELPER | HELPER_TO_SERVICE
 
@@ -29,6 +29,8 @@ def encode(msg_type: str, **fields: Any) -> bytes:
         raise ProtocolError(f"unknown message type: {msg_type!r}")
     if "v" in fields or "type" in fields:
         raise ProtocolError("'v' and 'type' are reserved fields")
+    if msg_type == "blocked":
+        validate_blocked(fields)
     body = json.dumps(
         {"v": VERSION, "type": msg_type, **fields},
         ensure_ascii=False,
@@ -57,6 +59,14 @@ def decode(line: bytes, allowed: set[str]) -> dict:
     if not isinstance(msg_type, str) or msg_type not in allowed:
         raise ProtocolError(f"unexpected message type: {msg_type!r}")
     return msg
+
+
+def validate_blocked(msg: dict) -> str:
+    """Return the blocked app's file name from a ``blocked`` message, checking bounds."""
+    app = msg.get("app")
+    if not isinstance(app, str) or not 0 < len(app) <= MAX_FG_PROCESS_LEN:
+        raise ProtocolError("invalid app")
+    return app
 
 
 def validate_report(msg: dict) -> tuple[int, str | None]:

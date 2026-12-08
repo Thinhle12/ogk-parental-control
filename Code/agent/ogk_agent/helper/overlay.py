@@ -60,6 +60,13 @@ def format_warning_text(minutes: int) -> str:
     return f"Còn {minutes} phút nữa máy sẽ khóa"
 
 
+def format_blocked_text(app: str) -> str:
+    return f"Ứng dụng «{app}» đang bị chặn theo quy định của phụ huynh."
+
+
+BLOCKED_NOTICE_MS = 20_000
+
+
 def monitor_geometry(rect: tuple[int, int, int, int]) -> str:
     """Tk geometry string for a ``(left, top, right, bottom)`` monitor rect."""
     left, top, right, bottom = rect
@@ -135,6 +142,28 @@ class Overlay:
                   takefocus=False, padx=16).pack(pady=(0, 12))
         self._warning = win
         self._place_bottom_right(win)
+
+    def show_blocked(self, app: str) -> None:
+        """Small closable notice (not full-screen); a new one replaces the open one."""
+        import tkinter as tk
+
+        self.hide_blocked()
+        win = self._panel()
+        tk.Label(win, text=format_blocked_text(app), bg=_PANEL_BG, font=(_FONT, 13, "bold"),
+                 padx=20, pady=12, wraplength=360).pack()
+        tk.Button(win, text="Đã hiểu", command=self.hide_blocked, font=(_FONT, 11),
+                  takefocus=False, padx=16).pack(pady=(0, 12))
+        win.after(BLOCKED_NOTICE_MS, self.hide_blocked)
+        self._blocked = win
+        self._place_bottom_right(win)
+
+    def hide_blocked(self) -> None:
+        if getattr(self, "_blocked", None) is not None:
+            try:
+                self._blocked.destroy()
+            except Exception:  # noqa: BLE001 - window may already be gone
+                pass
+            self._blocked = None
 
     def hide_warning(self) -> None:
         if self._warning is not None:
