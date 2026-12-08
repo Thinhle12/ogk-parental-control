@@ -21,6 +21,7 @@ import httpx
 from ogk_agent import acl, paths
 from ogk_agent.core.clock import LOCAL_TZ
 from ogk_agent.net.client import ApiError, NetworkError, claim, make_http
+from ogk_agent.service.dnsconfig import PowerShellNet
 from ogk_agent.net.pinning import (
     der_to_pem, fetch_server_cert, fingerprint_matches, normalize_fingerprint,
 )
@@ -195,6 +196,10 @@ def _cmd_uninstall(args) -> int:
             return 2
         raise
     print(f"service {SERVICE_NAME} removed")
+    try:
+        _restore_dns()  # the service restores on stop too; this covers a service that was killed
+    except Exception as e:  # noqa: BLE001
+        _err(f"warning: could not restore DNS ({e}); run 'ogk-agent dns-restore'")
     return 0
 
 
@@ -377,6 +382,29 @@ def _cmd_hash(args) -> int:
     return 0
 
 
+def dns_state_path() -> Path:
+    return paths.DB_DIR / "dns_saved.json"
+
+
+def _restore_dns() -> None:
+    from ogk_agent.service.dnsconfig import DnsGuard
+
+    DnsGuard(PowerShellNet(), dns_state_path(), probe=lambda: True).restore()
+
+
+def _cmd_dns_restore(args) -> int:
+    if not is_user_admin():
+        _err("dns-restore requires an elevated Administrator prompt")
+        return 2
+    try:
+        _restore_dns()
+    except Exception as e:  # noqa: BLE001 - tell the operator, do not hide a failed restore
+        _err(f"could not restore DNS: {e}")
+        return 1
+    print("DNS settings restored")
+    return 0
+
+
 def _cmd_status(args) -> int:
     if not paths.DB_PATH.exists():
         print("device: not enrolled")
@@ -420,6 +448,7 @@ def _parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run-console", help="run the agent in this console")
     r.add_argument("--dev", action="store_true", help="no helper-exe check on the pipe")
     sub.add_parser("status", help="show local state (never tokens)")
+    sub.add_parser("dns-restore", help="put the machine's DNS back as it was (Administrator)")
     h = sub.add_parser("hash", help="print the SHA-256 of an executable, for app rules")
     h.add_argument("path")
     return p
@@ -447,6 +476,8 @@ def main(
         return _cmd_enroll(args, http_factory)
     if args.command == "run-console":
         return _cmd_run_console(args, http_factory)
+    if args.command == "dns-restore":
+        return _cmd_dns_restore(args)
     if args.command == "hash":
         return _cmd_hash(args)
     return _cmd_status(args)

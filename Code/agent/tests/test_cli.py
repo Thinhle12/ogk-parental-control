@@ -982,3 +982,24 @@ def test_cli_hash_prints_sha256(tmp_path, capsys):
 def test_cli_hash_missing_file_exits_2(tmp_path, capsys):
     assert cli.main(["hash", str(tmp_path / "nope.exe")]) == 2
     assert capsys.readouterr().err
+
+
+def test_dns_restore_requires_admin(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "is_user_admin", lambda: False)
+    assert cli.main(["dns-restore"]) == 2
+    assert "Administrator" in capsys.readouterr().err
+
+
+def test_dns_restore_puts_dns_back(monkeypatch, tmp_path):
+    from test_dnsconfig import FakeNet, ad
+    from ogk_agent.service.dnsconfig import DnsGuard
+
+    net = FakeNet([ad(1)])
+    state = tmp_path / "dns_saved.json"
+    DnsGuard(net, state, probe=lambda: True).apply()
+    assert net.rows[0]["servers"] == ["127.0.0.1"]
+    monkeypatch.setattr(cli, "is_user_admin", lambda: True)
+    monkeypatch.setattr(cli, "PowerShellNet", lambda: net)
+    monkeypatch.setattr(cli, "dns_state_path", lambda: state)
+    assert cli.main(["dns-restore"]) == 0
+    assert net.rows[0]["servers"] == ["192.168.1.1"]
