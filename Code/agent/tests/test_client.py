@@ -348,7 +348,7 @@ def test_ensure_fresh_token_refresh_rejected(tmp_path, error_code, exc):
         api.ensure_fresh_token()
 
 
-def test_get_json_uses_device_token_and_reads_own_child(server, enrolled, store, http_for=None):
+def test_get_json_uses_device_token_and_reads_own_child(server, enrolled, store):
     from ogk_agent.net.client import ApiClient
     api = ApiClient(server, store)
     s = api.get_json(f"/reports/summary?child_id={enrolled.child_id}&range=day")

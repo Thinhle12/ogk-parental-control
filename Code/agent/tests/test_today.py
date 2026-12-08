@@ -82,3 +82,40 @@ def test_garbage_server_reply_is_not_ok():
 def test_send_failure_does_not_raise():
     p = TodayProvider(Fetch(), 4, lambda b: (_ for _ in ()).throw(OSError("pipe gone")), lambda: 0.0, run_async=False)
     p.request()
+
+
+def test_wide_characters_never_leave_the_child_with_a_dead_click():
+    wide = "\U0001d49c" * 60  # 4 bytes each in UTF-8
+
+    class Wide(Fetch):
+        def __call__(self, path):
+            if path.startswith("/reports"):
+                return {**SUMMARY, "top_apps": [{"subject": wide, "total_sec": 5}] * 5,
+                        "top_domains": [{"subject": wide, "count": 1}] * 5}
+            return {"items": [{"actor_type": "parent", "action": wide, "created_at": "2026-12-08T03:26:00Z"}] * 5, "total": 5}
+    p, _, sent, _ = make(Wide())
+    p.request()
+    assert len(sent) == 1 and sent[0]["type"] == "today"
+
+
+def test_busy_request_still_gets_an_answer():
+    import threading
+    gate, started = threading.Event(), threading.Event()
+
+    class Slow(Fetch):
+        def __call__(self, path):
+            started.set()
+            gate.wait(3)
+            return super().__call__(path)
+    sent = []
+    p = TodayProvider(Slow(), 4, lambda b: sent.append(json.loads(b)), lambda: 0.0)
+    p.request()
+    assert started.wait(2)
+    p.request()
+    import time
+    for _ in range(40):
+        if sent:
+            break
+        time.sleep(0.05)
+    assert sent and sent[0]["ok"] is False
+    gate.set()

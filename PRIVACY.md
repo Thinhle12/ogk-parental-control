@@ -116,7 +116,7 @@ Nhật ký thay đổi **không** nằm trong tác vụ xóa 90 ngày, vì mục
 
 ## Agent: dữ liệu lưu trên máy của trẻ
 
-Tệp cơ sở dữ liệu của Agent nằm trong thư mục dữ liệu chương trình mà trẻ không ghi được. Các mã truy cập được bọc bằng DPAPI của Windows.
+Tệp cơ sở dữ liệu của Agent nằm trong thư mục dữ liệu chương trình mà trẻ không ghi được. Các mã truy cập được bọc bằng DPAPI của Windows. DPAPI ở phạm vi máy, nên lớp bảo vệ chính là quyền truy cập thư mục; tiến trình chạy với quyền quản trị trên máy vẫn đọc được. Trẻ xem được nhật ký thay đổi của chính mình (kể cả giá trị cũ và mới của chính sách) trong màn hình "Hôm nay em đã dùng gì".
 
 | Trường | Mục đích | Thời hạn lưu | Ai xem |
 |---|---|---|---|

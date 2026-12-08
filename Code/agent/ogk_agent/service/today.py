@@ -32,6 +32,8 @@ class TodayProvider:
             self._answer()
         elif self._busy.acquire(blocking=False):
             threading.Thread(target=self._guarded, name="ogk-today", daemon=True).start()
+        else:  # a fetch is running: answer now so the child's click is never silent
+            threading.Thread(target=self._send_not_ok, name="ogk-today-busy", daemon=True).start()
 
     def _guarded(self) -> None:
         try:
@@ -43,6 +45,15 @@ class TodayProvider:
         data = self._data()
         try:
             self._send(encode("today", **data))
+        except ProtocolError as e:  # e.g. too many wide characters for one pipe line
+            log.info("today data too large (%s)", e)
+            self._send_not_ok()
+        except OSError as e:
+            log.debug("today reply not sent: %s", e)
+
+    def _send_not_ok(self) -> None:
+        try:
+            self._send(encode("today", ok=False))
         except (OSError, ProtocolError) as e:
             log.debug("today reply not sent: %s", e)
 

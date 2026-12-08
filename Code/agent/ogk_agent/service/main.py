@@ -187,7 +187,8 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
     # Outside dev the pipe also requires the client to run in the child's session.
     today: list[TodayProvider] = []  # filled once the API client exists (offline: stays empty)
     pipe = PipeServer(None if dev else paths.HELPER_EXE, expected_session=child_session_id,
-                      on_view_today=lambda: today[0].request() if today else pipe.send(encode("today", ok=False)))
+                      on_view_today=lambda: today[0].request() if today else threading.Thread(
+                          target=pipe.send, args=(encode("today", ok=False),), daemon=True).start())
     if not start_pipe(pipe, stop):
         return
     if on_sessions is not None:

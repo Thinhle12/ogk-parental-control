@@ -199,9 +199,14 @@ class DnsProxy:
         now = time.monotonic()
         with self._throttle_lock:
             self._recent = [t for t in self._recent if now - t < 60.0]
-            if len(self._recent) >= MAX_EVENTS_PER_MIN or not throttle.allow(subject, now):
+            # The cap guards the noisy domain_query stream only; blocked_domain is the evidence
+            # a parent most wants and has its own per-domain throttle.
+            if kind == "domain_query" and len(self._recent) >= MAX_EVENTS_PER_MIN:
                 return
-            self._recent.append(now)
+            if not throttle.allow(subject, now):
+                return
+            if kind == "domain_query":
+                self._recent.append(now)
         try:
             self._emit(kind, subject)
         except Exception:  # noqa: BLE001

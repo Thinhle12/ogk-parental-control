@@ -261,3 +261,11 @@ def test_events_carry_no_url_or_path(env):
     proxy, *_ , events = env
     query(proxy.port, "deep.sub.wikipedia.org")
     assert all("/" not in s and ":" not in s for _, s in events)
+
+
+def test_blocked_domain_is_never_starved_by_domain_query_cap(env):
+    proxy, *_ , events = env
+    for i in range(45):
+        query(proxy.port, f"site{i}.example")
+    query(proxy.port, "m.facebook.com")
+    assert ("blocked_domain", "facebook.com") in events
