@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import socket
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from ogk_agent.service.dnsproxy import PROBE_NAME, DnsConfig, DnsProxy
 from ogk_agent.store.repo import Store
 
 log = logging.getLogger(__name__)
+
+CONFIG_TTL_SEC = 3.0
 
 
 class DnsService:
@@ -30,6 +33,7 @@ class DnsService:
         self._running = False
         self._cfg_key = None
         self._cfg = DnsConfig([], True)
+        self._cfg_cache: tuple[float, DnsConfig | None] = (float('-inf'), None)
 
     # --- policy view ------------------------------------------------------------------
 
@@ -38,6 +42,16 @@ class DnsService:
         return d is not None and d.state == "enrolled"
 
     def config(self) -> DnsConfig | None:
+        """Cached for CONFIG_TTL_SEC: the store involves DPAPI and SQLite, too heavy per query."""
+        now = time.monotonic()
+        ts, value = self._cfg_cache
+        if now - ts < CONFIG_TTL_SEC:
+            return value
+        value = self._load_config()
+        self._cfg_cache = (now, value)  # one assignment: readers never see a half-updated pair
+        return value
+
+    def _load_config(self) -> DnsConfig | None:
         if not self._enrolled():
             return None
         policy = self._store.get_policy()
@@ -45,13 +59,13 @@ class DnsService:
             return DnsConfig([], True)
         key = (policy.policy_id, policy.version)
         if key != self._cfg_key:
-            self._cfg_key = key
             try:
                 rules = PolicyRules.model_validate_json(policy.rules_json)
-                self._cfg = DnsConfig(rules.domain_rules, rules.safe_search_enforced)
+                cfg = DnsConfig(rules.domain_rules, rules.safe_search_enforced)
             except ValueError:
                 log.error("stored policy is not valid; DNS filter uses defaults")
-                self._cfg = DnsConfig([], True)
+                cfg = DnsConfig([], True)
+            self._cfg, self._cfg_key = cfg, key
         return self._cfg
 
     # --- loop -------------------------------------------------------------------------
@@ -82,9 +96,13 @@ class DnsService:
                 self._guard.restore()
             return
         if not self._running and not self._start_proxy():
+            self._guard.restore()  # e.g. killed earlier with DNS at 127.0.0.1 and the port now busy
             return
+        self._guard.use_v6 = self._proxy.has_v6
         self._guard.check()
         self._ups = self._guard.upstream_servers()
+        if self._guard.degraded:  # the proxy stopped answering: rebuild it, the next pass re-applies
+            self._stop_proxy()
 
     def _stop_proxy(self) -> None:
         self._proxy.stop()

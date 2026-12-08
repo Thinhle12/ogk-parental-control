@@ -22,7 +22,7 @@ Chạy ngày 2026-12-07 trên máy dev (Windows, Python 3.13):
 
 | Bộ test | Lệnh | Kết quả |
 |---|---|---|
-| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **444 passed (55.1 s)** |
+| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **456 passed (53.1 s)** |
 | Server và shared | `cd Code\server; .venv\Scripts\python -m pytest tests ..\shared\tests -q` | **313 passed, 1 skipped (47.9 s)** |
 
 Bộ Agent có `tests\test_e2e_realtime.py` (6 test, khoảng 10 giây): chạy `uvicorn` thật có TLS trên `127.0.0.1` với chứng chỉ tự ký (SAN `localhost`, `127.0.0.1`), `enroll --cert-sha256` thật, `RealtimeClient` thật. Độ trễ đo được từ lúc gọi `POST /commands` tới lúc store của Agent đổi trạng thái (5 lần chạy liên tiếp): `lock_now` **0,029–0,039 s**, `extend_minutes` **0,035–0,042 s**, lệnh tạo lúc offline tới sau khi kết nối lại **0,025–0,089 s**; ngưỡng yêu cầu là 5 s. Hai test khác chứng minh: sai `--cert-sha256` thì server không nhận yêu cầu nào; đổi sang server khác chứng chỉ trên cùng cổng thì Agent không gửi yêu cầu HTTP hay bắt tay WebSocket nào tới server mới. Test cuối khẳng định file `agent.db` không chứa token gốc.

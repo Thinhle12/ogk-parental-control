@@ -23,6 +23,7 @@ BLOCK_TTL = 60
 SAFE_CACHE_MAX_SEC = 300
 MAX_UDP_QUERY = 512
 MAX_TCP_QUERY = 4096
+UPSTREAM_COOLDOWN_SEC = 30.0
 
 
 @dataclass
@@ -48,79 +49,86 @@ class DnsProxy:
         self._cache: dict[tuple[str, int], tuple[float, list]] = {}
         self._cache_lock = threading.Lock()
         self._stop = threading.Event()
-        self._udp: socket.socket | None = None
-        self._tcp: socket.socket | None = None
+        self._socks: list[tuple[socket.socket, socket.socket]] = []
+        self.has_v6 = False
+        self._cooldown: dict[tuple[str, int], float] = {}
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="ogk-dns")
         self._threads: list[threading.Thread] = []
 
     # --- lifecycle ------------------------------------------------------------------
 
     def start(self) -> None:
-        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            udp.bind(("127.0.0.1", self._want_port))
-            self.port = udp.getsockname()[1]
-            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                tcp.bind(("127.0.0.1", self.port))
-                tcp.listen(16)
-            except OSError:
-                tcp.close()
-                raise
+        udp, tcp = _bind_pair("127.0.0.1", self._want_port)
+        self.port = udp.getsockname()[1]
+        self._socks = [(udp, tcp)]
+        try:  # IPv6 loopback is best effort; the guard only points IPv6 DNS at us when this worked
+            self._socks.append(_bind_pair("::1", self.port))
+            self.has_v6 = True
         except OSError:
-            udp.close()
-            raise
-        udp.settimeout(0.5)
-        tcp.settimeout(0.5)
-        self._udp, self._tcp = udp, tcp
-        for target in (self._udp_loop, self._tcp_loop):
-            t = threading.Thread(target=target, name=f"ogk-{target.__name__}", daemon=True)
-            t.start()
-            self._threads.append(t)
+            self.has_v6 = False
+        for u, t in self._socks:
+            for target, sock in ((self._udp_loop, u), (self._tcp_loop, t)):
+                th = threading.Thread(target=target, args=(sock,), name=f"ogk-{target.__name__}", daemon=True)
+                th.start()
+                self._threads.append(th)
 
     def stop(self) -> None:
         self._stop.set()
-        for s in (self._udp, self._tcp):
-            if s is not None:
+        for u, t in self._socks:
+            for s in (u, t):
                 try:
                     s.close()
                 except OSError:
                     pass
-        for t in self._threads:
-            t.join(2)
+        for th in self._threads:
+            th.join(2)
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     # --- transports -----------------------------------------------------------------
 
-    def _udp_loop(self) -> None:
+    def _alive(self, sock: socket.socket) -> bool:
+        """After a recv/accept OSError: keep serving unless we are stopping (Windows raises
+        WinError 10054 on a UDP socket when an earlier reply hit a closed client port)."""
+        if self._stop.is_set() or sock.fileno() == -1:
+            return False
+        time.sleep(0.01)
+        return True
+
+    def _udp_loop(self, sock: socket.socket) -> None:
         while not self._stop.is_set():
             try:
-                data, addr = self._udp.recvfrom(4096)
+                data, addr = sock.recvfrom(4096)
             except socket.timeout:
                 continue
             except OSError:
+                if self._alive(sock):
+                    continue
                 return
             if len(data) <= MAX_UDP_QUERY:
                 try:
-                    self._pool.submit(self._serve_udp, data, addr)
+                    self._pool.submit(self._serve_udp, sock, data, addr)
                 except RuntimeError:
                     return
 
-    def _serve_udp(self, data: bytes, addr) -> None:
+    def _serve_udp(self, sock: socket.socket, data: bytes, addr) -> None:
         try:
             reply = self.handle(data)
             if reply is not None:
-                self._udp.sendto(reply, addr)
+                sock.sendto(reply, addr)
+        except OSError:
+            pass  # the client went away
         except Exception:  # noqa: BLE001 - one bad packet must not end the service
             log.exception("dns udp query failed")
 
-    def _tcp_loop(self) -> None:
+    def _tcp_loop(self, sock: socket.socket) -> None:
         while not self._stop.is_set():
             try:
-                conn, _ = self._tcp.accept()
+                conn, _ = sock.accept()
             except socket.timeout:
                 continue
             except OSError:
+                if self._alive(sock):
+                    continue
                 return
             try:
                 self._pool.submit(self._serve_tcp, conn)
@@ -135,7 +143,7 @@ class DnsProxy:
             (n,) = struct.unpack("!H", hdr)
             if not 0 < n <= MAX_TCP_QUERY:
                 return
-            reply = self.handle(_recv_exact(conn, n))
+            reply = self.handle(_recv_exact(conn, n), tcp=True)
             if reply is not None:
                 conn.sendall(struct.pack("!H", len(reply)) + reply)
         except (OSError, struct.error):
@@ -147,7 +155,7 @@ class DnsProxy:
 
     # --- query handling ---------------------------------------------------------------
 
-    def handle(self, data: bytes) -> bytes | None:
+    def handle(self, data: bytes, tcp: bool = False) -> bytes | None:
         try:
             req = DNSRecord.parse(data)
             if not req.questions or req.header.qr != 0:
@@ -164,7 +172,7 @@ class DnsProxy:
             return r.pack()
         cfg = self._get_config()
         if cfg is None:
-            return self._forward(data, req)
+            return self._forward(data, req, tcp)
         if decide_domain(name, cfg.rules) == Decision.block:
             self._report(name)
             return self._blocked_reply(req, qtype)
@@ -174,7 +182,7 @@ class DnsProxy:
                 safe = self._safe_reply(req, qtype, target)
                 if safe is not None:
                     return safe
-        return self._forward(data, req)
+        return self._forward(data, req, tcp)
 
     def _report(self, name: str) -> None:
         with self._throttle_lock:
@@ -196,8 +204,8 @@ class DnsProxy:
 
     def _safe_reply(self, req: DNSRecord, qtype: int, target: str) -> bytes | None:
         addrs = self._lookup(target, qtype)
-        if not addrs:
-            return None  # cannot resolve the safe name: fail open to the normal answer
+        if not addrs and (qtype == QTYPE.A or not self._lookup(target, QTYPE.A)):
+            return None  # cannot resolve the safe name at all: fail open to the normal answer
         r = req.reply()
         r.add_answer(RR(req.q.qname, QTYPE.CNAME, rdata=CNAME(target), ttl=BLOCK_TTL))
         for rr in addrs:
@@ -215,8 +223,11 @@ class DnsProxy:
         out: list = []
         if raw is not None:
             try:
-                out = [rr for rr in DNSRecord.parse(raw).rr if rr.rtype == qtype]
-            except (DNSError, struct.error):
+                parsed = DNSRecord.parse(raw)
+                if normalize(str(parsed.q.qname)) != target:
+                    raise DNSError("reply for another question")
+                out = [rr for rr in parsed.rr if rr.rtype == qtype]
+            except (DNSError, struct.error, IndexError, ValueError):
                 out = []
         if out:
             ttl = min(min(rr.ttl for rr in out), SAFE_CACHE_MAX_SEC)
@@ -228,36 +239,77 @@ class DnsProxy:
 
     # --- upstream -------------------------------------------------------------------
 
-    def _forward(self, data: bytes, req: DNSRecord) -> bytes:
-        raw = self._forward_raw(data)
+    def _forward(self, data: bytes, req: DNSRecord, tcp: bool = False) -> bytes:
+        raw = self._forward_raw(data, tcp)
         if raw is not None:
             return raw
         r = req.reply()
         r.header.rcode = RCODE.SERVFAIL
         return r.pack()
 
-    def _forward_raw(self, data: bytes) -> bytes | None:
-        for host, port in self._upstreams():
+    def _ordered_upstreams(self) -> list[tuple[str, int]]:
+        ups = list(self._upstreams())
+        now = time.monotonic()
+        live = [u for u in ups if self._cooldown.get(u, 0) <= now]
+        return live or ups  # everything cooling down: try them all rather than none
+
+    def _forward_raw(self, data: bytes, tcp: bool = False) -> bytes | None:
+        for server in self._ordered_upstreams():
+            host, port = server
             try:
-                with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM) as s:
-                    s.settimeout(self._timeout)
-                    s.sendto(data, (host, port))
-                    resp, _ = s.recvfrom(4096)
-                if len(resp) >= 3 and resp[2] & 0x02:  # TC bit: retry the same server over TCP
-                    resp = self._forward_tcp(data, host, port) or resp
-                return resp
+                resp = self._ask(data, host, port, tcp)
             except OSError:
-                continue
+                resp = None
+            if resp is not None:
+                return resp
+            self._cooldown[server] = time.monotonic() + UPSTREAM_COOLDOWN_SEC
         return None
+
+    def _ask(self, data: bytes, host: str, port: int, tcp: bool) -> bytes | None:
+        if tcp:  # a TCP client may get the full answer; a UDP client keeps the TC bit
+            return self._forward_tcp(data, host, port)
+        fam = socket.AF_INET6 if ":" in host else socket.AF_INET
+        with socket.socket(fam, socket.SOCK_DGRAM) as s:
+            s.settimeout(self._timeout)
+            s.connect((host, port))  # only that server can answer this socket
+            s.send(data)
+            deadline = time.monotonic() + self._timeout
+            while True:
+                resp = s.recv(4096)
+                if resp[:2] == data[:2]:  # transaction id must match
+                    return resp
+                if time.monotonic() > deadline:
+                    return None
 
     def _forward_tcp(self, data: bytes, host: str, port: int) -> bytes | None:
         try:
             with socket.create_connection((host, port), timeout=self._timeout) as s:
                 s.sendall(struct.pack("!H", len(data)) + data)
                 (n,) = struct.unpack("!H", _recv_exact(s, 2))
-                return _recv_exact(s, n)
+                resp = _recv_exact(s, n)
+                return resp if resp[:2] == data[:2] else None
         except (OSError, struct.error):
             return None
+
+
+def _bind_pair(host: str, port: int) -> tuple[socket.socket, socket.socket]:
+    fam = socket.AF_INET6 if ":" in host else socket.AF_INET
+    udp = socket.socket(fam, socket.SOCK_DGRAM)
+    try:
+        udp.bind((host, port))
+        tcp = socket.socket(fam, socket.SOCK_STREAM)
+        try:
+            tcp.bind((host, udp.getsockname()[1]))
+            tcp.listen(16)
+        except OSError:
+            tcp.close()
+            raise
+    except OSError:
+        udp.close()
+        raise
+    udp.settimeout(0.5)
+    tcp.settimeout(0.5)
+    return udp, tcp
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:

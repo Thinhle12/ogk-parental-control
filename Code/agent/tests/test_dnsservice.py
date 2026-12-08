@@ -94,3 +94,32 @@ def test_blocked_domain_event_and_policy_rules_applied(tmp_path):
 def test_bad_policy_json_falls_back_to_defaults(tmp_path):
     svc, *_ = make(tmp_path, policy=StoredPolicy(1, 1, "{nope", "sig"))
     assert svc.config().rules == [] and svc.config().safe_search is True
+
+
+def test_stale_loopback_with_busy_port_is_repaired(tmp_path):
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    blocker.bind(("127.0.0.1", 0))
+    port = blocker.getsockname()[1]
+    net = FakeNet([ad(1)])
+    from ogk_agent.service.dnsconfig import DnsGuard
+    DnsGuard(net, tmp_path / "s.json", probe=lambda: True).apply()  # previous run died after applying
+    assert net.rows[0]["servers"] == ["127.0.0.1"]
+    svc, _, _, _ = make(tmp_path, port=port, net=net)
+    stop, t = run(svc)
+    assert wait(lambda: net.rows[0]["servers"] == ["192.168.1.1"])
+    stop.set()
+    t.join(5)
+    blocker.close()
+
+
+def test_proxy_is_rebuilt_when_it_stops_answering(tmp_path):
+    svc, _, net, _ = make(tmp_path)
+    stop, t = run(svc)
+    assert wait(lambda: net.rows[0]["servers"] == ["127.0.0.1"])
+    old = svc._proxy
+    old.stop()  # simulate a dead proxy: probe fails, guard restores, service rebuilds
+    assert wait(lambda: svc._proxy is not old and svc._running and net.rows[0]["servers"] == ["127.0.0.1"], 10)
+    r = DNSRecord.parse(DNSRecord.question(PROBE_NAME).send("127.0.0.1", svc.port, timeout=2))
+    assert str(r.rr[0].rdata) == "127.0.0.1"
+    stop.set()
+    t.join(5)

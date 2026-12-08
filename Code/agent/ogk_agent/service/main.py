@@ -265,7 +265,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
                 log.warning("realtime thread did not stop within %ss", REALTIME_JOIN_SEC)
         appblock_thread.join(2)
         if dns_thread is not None:
-            dns_thread.join(15)  # restoring DNS runs PowerShell; give it time
+            dns_thread.join(30)  # restoring DNS runs PowerShell; give it time
         sync_thread.join(SYNC_JOIN_SEC)
         if sync_thread.is_alive():
             log.warning("sync thread did not stop within %ss", SYNC_JOIN_SEC)

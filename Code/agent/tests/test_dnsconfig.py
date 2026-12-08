@@ -33,8 +33,12 @@ class FakeNet:
             if r["index"] == index and r["family"] == family:
                 r["servers"], r["static"] = ["192.168.1.1"], False
 
-    def flush(self):
-        self.calls.append(("flush",))
+    def run_ops(self, ops):
+        self.batches = getattr(self, "batches", 0) + 1
+        if getattr(self, "fail_ops", False):
+            raise RuntimeError("powershell failed")
+        for op in ops:
+            (self.set if op[0] == "set" else self.reset)(*op[1:])
 
 
 @pytest.fixture
@@ -150,3 +154,49 @@ def test_real_powershell_listing_smoke():
     assert isinstance(rows, list)
     for r in rows:
         assert {"index", "alias", "family", "servers", "static"} <= set(r)
+
+
+def test_restore_is_one_batched_call_for_many_adapters(tmp_path):
+    net = FakeNet([ad(i, f"A{i}") for i in range(1, 6)] + [ad(i, f"A{i}", fam=6, servers=("fe80::1",)) for i in range(1, 6)])
+    g = DnsGuard(net, tmp_path / "s.json", probe=lambda: True)
+    g.apply()
+    assert net.batches == 1
+    g.restore()
+    assert net.batches == 2  # one process for all ten adapters
+    assert all(r["servers"] != ["127.0.0.1"] and r["servers"] != ["::1"] for r in net.rows)
+
+
+def test_failed_restore_keeps_state_for_retry(tmp_path):
+    net = FakeNet([ad(1)])
+    g = DnsGuard(net, tmp_path / "s.json", probe=lambda: True)
+    g.apply()
+    net.fail_ops = True
+    with pytest.raises(RuntimeError):
+        g.restore()
+    assert g.state_path.exists()
+
+
+def test_never_records_loopback_as_original(tmp_path):
+    net = FakeNet([ad(1, servers=("127.0.0.1", "8.8.8.8"), static=True)])
+    g = DnsGuard(net, tmp_path / "s.json", probe=lambda: True)
+    g.apply()
+    assert load_state(g.state_path)[0]["servers"] == ["8.8.8.8"]
+    g.restore()
+    assert net.rows[0]["servers"] == ["8.8.8.8"] and net.rows[0]["static"] is True
+
+
+def test_state_backup_survives_deleted_main_file(tmp_path):
+    net = FakeNet([ad(1, servers=("9.9.9.9",), static=True)])
+    g = DnsGuard(net, tmp_path / "s.json", probe=lambda: True)
+    g.apply()
+    g.state_path.unlink()  # child (or antivirus) deletes the state file
+    g.restore()
+    assert net.rows[0]["servers"] == ["9.9.9.9"] and net.rows[0]["static"] is True
+
+
+def test_ipv6_untouched_when_proxy_has_no_ipv6_listener(tmp_path):
+    net = FakeNet([ad(1), ad(1, fam=6, servers=("fe80::1",))])
+    g = DnsGuard(net, tmp_path / "s.json", probe=lambda: True)
+    g.use_v6 = False
+    g.apply()
+    assert {r["family"]: r["servers"] for r in net.rows} == {4: ["127.0.0.1"], 6: ["fe80::1"]}

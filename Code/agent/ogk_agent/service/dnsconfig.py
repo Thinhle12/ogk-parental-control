@@ -41,9 +41,8 @@ $rows = foreach ($a in Get-DnsClientServerAddress) {
 
 class Net(Protocol):
     def list(self) -> list[dict]: ...
-    def set(self, index: int, family: int, servers: list[str]) -> None: ...
-    def reset(self, index: int, family: int) -> None: ...
-    def flush(self) -> None: ...
+    def run_ops(self, ops: list[tuple]) -> None:
+        """Run ("set", index, family, servers) / ("reset", index, family) ops, then flush, in one go."""
 
 
 def adapters_from_json(text: str) -> list[dict]:
@@ -76,30 +75,63 @@ class PowerShellNet:
     def list(self) -> list[dict]:
         return adapters_from_json(self._run(_LIST_SCRIPT))
 
-    def set(self, index: int, family: int, servers: list[str]) -> None:
-        addrs = ",".join(f"'{ipaddress.ip_address(s)}'" for s in servers)
-        self._run(f"Set-DnsClientServerAddress -InterfaceIndex {int(index)} -ServerAddresses ({addrs})")
+    def run_ops(self, ops: list[tuple]) -> None:
+        """One PowerShell process for all changes; every op is tried even if an earlier one failed."""
+        lines = []
+        for op in ops:
+            if op[0] == "set":
+                addrs = ",".join(f"'{ipaddress.ip_address(a)}'" for a in op[3])
+                cmd = f"Set-DnsClientServerAddress -InterfaceIndex {int(op[1])} -ServerAddresses ({addrs})"
+            else:
+                cmd = f"Set-DnsClientServerAddress -InterfaceIndex {int(op[1])} -ResetServerAddresses"
+            lines.append(f"try {{ {cmd} -ErrorAction Stop }} catch {{ $failed = $true }}")
+        lines.append("try { Clear-DnsClientCache } catch { }")
+        script = "$failed = $false\n" + "\n".join(lines) + "\nif ($failed) { exit 1 }"
+        self._run(script)
 
-    def reset(self, index: int, family: int) -> None:
-        self._run(f"Set-DnsClientServerAddress -InterfaceIndex {int(index)} -ResetServerAddresses")
 
-    def flush(self) -> None:
-        self._run("Clear-DnsClientCache")
+def _backup(path: Path) -> Path:
+    return Path(str(path) + ".bak")
 
 
-def load_state(path: Path) -> list[dict]:
+def _read_state(path: Path) -> list[dict] | None:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         return [r for r in data if isinstance(r, dict) and "index" in r and "family" in r]
     except (OSError, ValueError, TypeError):
-        return []
+        return None
+
+
+def load_state(path: Path) -> list[dict]:
+    """The saved original DNS; falls back to the backup copy when the main file is lost or corrupt."""
+    for p in (Path(path), _backup(Path(path))):
+        rows = _read_state(p)
+        if rows is not None:
+            return rows
+    return []
+
+
+def clear_state(path: Path) -> None:
+    for p in (Path(path), _backup(Path(path))):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def save_state(path: Path, rows: list[dict]) -> None:
     path = Path(path)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(rows), encoding="utf-8")
-    os.replace(tmp, path)
+    for target in (path, _backup(path)):
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_text(json.dumps(rows), encoding="utf-8")
+        os.replace(tmp, target)
+
+
+def _is_loopback(addr: str) -> bool:
+    try:
+        return ipaddress.ip_address(addr).is_loopback
+    except ValueError:
+        return False
 
 
 def _eligible(row: dict) -> bool:
@@ -113,55 +145,55 @@ class DnsGuard:
         self.state_path = Path(state_path)
         self._probe = probe
         self.degraded = False
+        self.use_v6 = True
         self._lock = threading.RLock()
 
     def _key(self, r: dict) -> tuple[int, int]:
         return (r["index"], r["family"])
 
+    @staticmethod
+    def _original(r: dict) -> dict:
+        """An adapter's original DNS without any loopback entry (never record our own address)."""
+        servers = [x for x in r["servers"] if not _is_loopback(x)]
+        return {**r, "servers": servers, "static": bool(r["static"] and servers)}
+
     def apply(self) -> None:
         with self._lock:
             saved = load_state(self.state_path)
             known = {self._key(r) for r in saved}
-            changed = False
+            ops: list[tuple] = []
             for r in self._net.list():
-                if not _eligible(r):
+                if not _eligible(r) or (r["family"] == 6 and not self.use_v6):
                     continue
                 loop = LOOPBACK[r["family"]]
                 if r["servers"] == [loop]:
-                    if self._key(r) not in known:  # was already loopback with no record: treat as automatic
+                    if self._key(r) not in known:  # loopback with no record: assume it was automatic
                         saved.append({**r, "servers": [], "static": False})
                         known.add(self._key(r))
                     continue
                 if self._key(r) not in known:
-                    saved.append(r)
+                    saved.append(self._original(r))
                     known.add(self._key(r))
-                    save_state(self.state_path, saved)
-                self._net.set(r["index"], r["family"], [loop])
-                changed = True
-            save_state(self.state_path, saved)
-            if changed:
-                self._net.flush()
+                ops.append(("set", r["index"], r["family"], [loop]))
+            save_state(self.state_path, saved)  # before any change, so a crash is recoverable
+            if ops:
+                self._net.run_ops(ops)
 
     def restore(self) -> None:
         with self._lock:
-            saved = load_state(self.state_path)
-            by_key = {self._key(r): r for r in saved}
-            changed = False
+            by_key = {self._key(r): r for r in load_state(self.state_path)}
+            ops: list[tuple] = []
             for r in self._net.list():
-                if not _eligible(r) or r["servers"] != [LOOPBACK[r["family"]]]:
+                if not _eligible(r) or not r["servers"] or not all(_is_loopback(x) for x in r["servers"]):
                     continue
                 old = by_key.get(self._key(r))
                 if old is not None and old["static"] and old["servers"]:
-                    self._net.set(r["index"], r["family"], old["servers"])
+                    ops.append(("set", r["index"], r["family"], old["servers"]))
                 else:
-                    self._net.reset(r["index"], r["family"])
-                changed = True
-            if changed:
-                self._net.flush()
-            try:
-                self.state_path.unlink()
-            except FileNotFoundError:
-                pass
+                    ops.append(("reset", r["index"], r["family"]))
+            if ops:
+                self._net.run_ops(ops)  # raises when any op failed: the state file is then kept
+            clear_state(self.state_path)
 
     def check(self) -> None:
         with self._lock:
