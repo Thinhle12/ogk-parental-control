@@ -146,3 +146,12 @@ Vai trò: **parent** (cookie phiên + CSRF khi ghi), **device** (Bearer token c�
 ## Giới hạn luật ứng dụng
 
 Khi tạo policy (`POST /policy`), Server trả 422 nếu có hơn 500 luật ứng dụng, hoặc `process_name` dài hơn 260 ký tự hoặc chứa `/` hay `\`. Policy đã lưu trước đó không bị ảnh hưởng.
+
+## Dashboard phụ huynh (SP6)
+
+Mở `https://<máy-chủ>:8000/` (tự chuyển tới `/dashboard/`). Là các trang tĩnh (HTML, CSS, JavaScript thuần) nằm ở `app/web/`, không cần Node hay bước build, không tải gì từ Internet.
+
+- **Màn hình:** đăng nhập/đăng ký; danh sách con; tổng quan (biểu đồ cột theo ngày và 7 ngày, top 10 ứng dụng, top 10 tên miền, số lần bị chặn, yêu cầu của trẻ có nút đồng ý/từ chối, khóa ngay, mở khóa, cộng giờ); soạn chính sách (giờ tối đa, lưới 7x48 khung giờ, luật ứng dụng, luật tên miền, SafeSearch, mất kết nối); thiết bị (mã ghép đôi, thu hồi) và xóa dữ liệu (phải gõ lại đúng tên con); nhật ký thay đổi.
+- **Bảo mật:** dùng cookie phiên HttpOnly và token CSRF của API; không lưu token ở `localStorage`. Mọi trang `/dashboard` có `Content-Security-Policy` (`script-src 'self'`, `style-src 'self'`, không nhúng khung), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. Dữ liệu từ máy chủ chỉ được chèn bằng `textContent`; một test tự động cấm `innerHTML`, `eval`, `localStorage` trong mã JavaScript.
+- **Cookie `Secure`:** truy cập bằng HTTPS (xem phần chứng chỉ). Chỉ khi thử cục bộ bằng HTTP mới đặt `OGK_COOKIE_SECURE=false`.
+- `GET /policy/history` trả thêm `rules_json` để trình soạn bắt đầu từ chính sách đang dùng.

@@ -43,5 +43,6 @@ class PolicyHistoryItem(BaseModel):
     created_by_parent_id: int | None
     created_at: UtcDatetime
     is_active: bool
+    rules_json: str  # lets the dashboard editor start from the current rules
 
     model_config = {"from_attributes": True}

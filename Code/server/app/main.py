@@ -23,6 +23,7 @@ from app.routers import requests as requests_router
 from app.routers import reports as reports_router
 from app.routers import ws as ws_router
 from app.realtime import ConnectionHub
+from app.web_mount import mount_dashboard
 from app.services.auth_service import LoginRateLimiter
 from app.services.retention_service import retention_loop
 from app.security import fieldcrypt
@@ -101,5 +102,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(reports_router.router)
     app.include_router(audit_router.router)
     app.include_router(ws_router.router)
+    mount_dashboard(app)
 
     return app
