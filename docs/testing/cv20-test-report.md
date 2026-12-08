@@ -22,7 +22,7 @@ Chạy ngày 2026-12-07 trên máy dev (Windows, Python 3.13):
 
 | Bộ test | Lệnh | Kết quả |
 |---|---|---|
-| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **456 passed (53.1 s)** |
+| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **456 passed (53.8 s)** |
 | Server và shared | `cd Code\server; .venv\Scripts\python -m pytest tests ..\shared\tests -q` | **313 passed, 1 skipped (47.9 s)** |
 
 Bộ Agent có `tests\test_e2e_realtime.py` (6 test, khoảng 10 giây): chạy `uvicorn` thật có TLS trên `127.0.0.1` với chứng chỉ tự ký (SAN `localhost`, `127.0.0.1`), `enroll --cert-sha256` thật, `RealtimeClient` thật. Độ trễ đo được từ lúc gọi `POST /commands` tới lúc store của Agent đổi trạng thái (5 lần chạy liên tiếp): `lock_now` **0,029–0,039 s**, `extend_minutes` **0,035–0,042 s**, lệnh tạo lúc offline tới sau khi kết nối lại **0,025–0,089 s**; ngưỡng yêu cầu là 5 s. Hai test khác chứng minh: sai `--cert-sha256` thì server không nhận yêu cầu nào; đổi sang server khác chứng chỉ trên cùng cổng thì Agent không gửi yêu cầu HTTP hay bắt tay WebSocket nào tới server mới. Test cuối khẳng định file `agent.db` không chứa token gốc.
@@ -80,6 +80,11 @@ otepad.exe` để lấy SHA-256. 2. Phụ huynh tạo policy có luật `block` 
 | KT-25 | Trẻ đổi DNS thì Agent đặt lại | Bằng tài khoản quản trị, đặt DNS card mạng thành `8.8.8.8` rồi chờ tối đa 40 giây. | DNS tự trở lại `127.0.0.1` (`Get-DnsClientServerAddress`). | | |
 | KT-26 | Mở khi lỗi | Dừng đột ngột `ogk-agent.exe` hoặc chiếm cổng 53 bằng chương trình khác. | Trong vòng 40 giây, DNS của card mạng trở về cấu hình cũ, máy trẻ vẫn lên mạng được; log có ERROR. Proxy chạy lại thì DNS trở về `127.0.0.1`. | | |
 | KT-27 | Gỡ dịch vụ trả DNS về cũ | Chạy `ogk-agent uninstall`; nếu cần chạy `ogk-agent dns-restore`. | DNS các card mạng trở về đúng như trước khi cài (tự động hoặc tĩnh như cũ); mạng bình thường. | | |
+| KT-28 | Dashboard hiển thị đúng dữ liệu | Đăng nhập `/dashboard/` bằng trình duyệt thật, mở một con đã có thiết bị gửi sự kiện, chuyển "Hôm nay" và "7 ngày". | Biểu đồ, top 10 ứng dụng và tên miền, số lần bị chặn khớp với dữ liệu; không có lỗi trong Console. | Đã chạy 2026-12-08 trên Chrome với dữ liệu mẫu: đạt | |
+| KT-29 | Chống chèn mã (XSS) | Tạo con có tên `<script>window.__xss=1</script>` và gửi sự kiện có chủ đề `<b>word.exe`. Mở các màn hình. | Tên và chủ đề hiện nguyên văn như chữ; `window.__xss` không được đặt; không có thẻ `script` hay `img` mới. | Đã chạy 2026-12-08: đạt | |
+| KT-30 | CSP chặn mã nội tuyến | Trên một trang `/dashboard`, thêm một `script` nội tuyến và một phần tử có `style` nội tuyến qua Console. | Script không chạy, style không áp dụng. | Đã chạy 2026-12-08: đạt | |
+| KT-31 | Điều khiển từ Dashboard | Bấm "Cộng giờ", lưu chính sách có luật `game.exe`, trả lời yêu cầu của trẻ. | Có thông báo thành công; lệnh và chính sách xuất hiện trong "Nhật ký"; yêu cầu biến khỏi danh sách chờ. Trên máy trẻ lệnh tới trong vài giây. | Phía Server đã chạy 2026-12-08: đạt. Phía máy trẻ chưa kiểm | |
+| KT-32 | Xóa dữ liệu cần gõ đúng tên | Vào "Thiết bị & dữ liệu", gõ sai rồi gõ đúng tên con. | Nút chỉ bật khi gõ đúng; sau khi xóa, tổng quan không còn dữ liệu. | Nút khóa/mở: đạt. Chưa bấm xóa thật | |
 
 ## 5. Ảnh minh họa
 

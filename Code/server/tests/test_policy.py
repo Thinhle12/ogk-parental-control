@@ -114,7 +114,7 @@ def test_history_readable_by_child_device(parent_client, child, dev):
     body = r.json()
     assert [h["version"] for h in body] == [2, 1]
     assert body[0]["is_active"] is True and body[1]["is_active"] is False
-    assert set(body[0]) == {"version", "created_by_parent_id", "created_at", "is_active"}
+    assert set(body[0]) == {"version", "created_by_parent_id", "created_at", "is_active", "rules_json"}
     assert parent_client.get(f"/policy/history?child_id={child}").status_code == 200
 
 
