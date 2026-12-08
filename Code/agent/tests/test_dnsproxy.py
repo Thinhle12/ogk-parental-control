@@ -60,8 +60,8 @@ def query(port, name, qtype="A", tcp=False):
 def env():
     up = FakeUpstream()
     cfg = {"v": DnsConfig(rules=[], safe_search=True)}
-    events: list[str] = []
-    proxy = DnsProxy(lambda: cfg["v"], lambda: [("127.0.0.1", up.port)], events.append, port=0)
+    events: list[tuple[str, str]] = []
+    proxy = DnsProxy(lambda: cfg["v"], lambda: [("127.0.0.1", up.port)], lambda k, s: events.append((k, s)), port=0)
     proxy.start()
     yield proxy, up, cfg, events
     proxy.stop()
@@ -72,14 +72,14 @@ def test_allowed_name_is_forwarded(env):
     proxy, up, _, events = env
     r = query(proxy.port, "wikipedia.org")
     assert [str(x.rdata) for x in r.rr] == ["93.184.216.34"] and up.queries == ["wikipedia.org"]
-    assert events == []
+    assert events == [("domain_query", "wikipedia.org")]
 
 
 def test_blocked_name_returns_zero_address_without_upstream(env):
     proxy, up, _, events = env
     r = query(proxy.port, "m.facebook.com")
     assert [str(x.rdata) for x in r.rr] == ["0.0.0.0"] and r.header.rcode == 0
-    assert up.queries == [] and events == ["m.facebook.com"]
+    assert up.queries == [] and events == [("blocked_domain", "facebook.com")]
     r6 = query(proxy.port, "facebook.com", "AAAA")
     assert [str(x.rdata) for x in r6.rr] == ["::"]
     assert query(proxy.port, "facebook.com", "TXT").rr == []
@@ -96,7 +96,7 @@ def test_event_throttled_per_domain(env):
     for _ in range(5):
         query(proxy.port, "facebook.com")
     query(proxy.port, "discord.com")
-    assert events == ["facebook.com", "discord.com"]
+    assert events == [("blocked_domain", "facebook.com"), ("blocked_domain", "discord.com")]
 
 
 def test_policy_rule_blocks_and_allows(env):
@@ -170,7 +170,7 @@ def test_garbage_packet_does_not_kill_server(env):
 def test_bind_failure_raises_oserror(env):
     proxy, *_ = env
     with pytest.raises(OSError):
-        DnsProxy(lambda: None, lambda: [], lambda d: None, port=proxy.port).start()
+        DnsProxy(lambda: None, lambda: [], lambda k, s: None, port=proxy.port).start()
 
 
 def test_client_that_vanishes_does_not_kill_the_udp_loop(env):
@@ -217,3 +217,47 @@ def test_dead_upstream_is_skipped_during_cooldown(env):
     assert query(proxy.port, "wikipedia.org").rr
     dead.close()
     assert time.monotonic() - t0 < 0.25  # second query did not wait for the dead server again
+
+
+def test_subdomain_flood_of_blocked_name_is_one_event(env):
+    proxy, _, _, events = env
+    for i in range(20):
+        query(proxy.port, f"a{i}.tiktok.com")
+    assert events == [("blocked_domain", "tiktok.com")]
+
+
+def test_allowed_subdomains_share_one_domain_query_per_minute(env):
+    proxy, _, _, events = env
+    for n in ("vi.wikipedia.org", "en.wikipedia.org", "wikipedia.org"):
+        query(proxy.port, n)
+    assert events == [("domain_query", "wikipedia.org")]
+
+
+def test_only_a_and_aaaa_make_domain_query(env):
+    proxy, *_ , events = env
+    query(proxy.port, "wikipedia.org", "TXT")
+    query(proxy.port, "wikipedia.org", "MX")
+    assert events == []
+    query(proxy.port, "wikipedia.org", "AAAA")
+    assert events == [("domain_query", "wikipedia.org")]
+
+
+def test_probe_local_and_ip_names_make_no_event(env):
+    proxy, *_ , events = env
+    query(proxy.port, PROBE_NAME)
+    query(proxy.port, "printer.local")
+    query(proxy.port, "4.3.2.1.in-addr.arpa", "PTR")
+    assert events == []
+
+
+def test_global_cap_30_events_per_minute(env):
+    proxy, *_ , events = env
+    for i in range(45):
+        query(proxy.port, f"site{i}.example")
+    assert len(events) == 30
+
+
+def test_events_carry_no_url_or_path(env):
+    proxy, *_ , events = env
+    query(proxy.port, "deep.sub.wikipedia.org")
+    assert all("/" not in s and ":" not in s for _, s in events)

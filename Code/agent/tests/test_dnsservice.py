@@ -16,7 +16,7 @@ def make(tmp_path, state="enrolled", policy=None, port=0, net=None):
     store = FakeStore(state, policy)
     net = net or FakeNet([ad(1)])
     events = []
-    svc = DnsService(store, net, tmp_path / "s.json", events.append, port=port, interval=0.05)
+    svc = DnsService(store, net, tmp_path / "s.json", lambda k, s: events.append((k, s)), port=port, interval=0.05)
     return svc, store, net, events
 
 
@@ -86,7 +86,7 @@ def test_blocked_domain_event_and_policy_rules_applied(tmp_path):
     stop, t = run(svc)
     assert wait(lambda: svc.port != 0 and net.rows[0]["servers"] == ["127.0.0.1"])
     r = DNSRecord.parse(DNSRecord.question("www.example.org").send("127.0.0.1", svc.port, timeout=2))
-    assert [str(x.rdata) for x in r.rr] == ["0.0.0.0"] and events == ["www.example.org"]
+    assert [str(x.rdata) for x in r.rr] == ["0.0.0.0"] and events == [("blocked_domain", "example.org")]
     stop.set()
     t.join(5)
 

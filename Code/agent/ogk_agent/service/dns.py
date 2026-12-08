@@ -21,7 +21,7 @@ CONFIG_TTL_SEC = 3.0
 
 
 class DnsService:
-    def __init__(self, store: Store, net: Net, state_path: Path, emit: Callable[[str], None],
+    def __init__(self, store: Store, net: Net, state_path: Path, emit: Callable[[str, str], None],
                  port: int = 53, interval: float = CHECK_SEC) -> None:
         self._store = store
         self._interval = interval

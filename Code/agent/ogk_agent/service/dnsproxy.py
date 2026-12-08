@@ -14,6 +14,7 @@ from dnslib import AAAA, CNAME, QTYPE, RCODE, RR, A, DNSError, DNSRecord
 from ogk_shared.policy_schema import DomainRule
 
 from ogk_agent.core.appblock import Throttle
+from ogk_agent.core.domainname import second_level
 from ogk_agent.core.dnsfilter import Decision, decide_domain, normalize, safesearch_target
 
 log = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ SAFE_CACHE_MAX_SEC = 300
 MAX_UDP_QUERY = 512
 MAX_TCP_QUERY = 4096
 UPSTREAM_COOLDOWN_SEC = 30.0
+MAX_EVENTS_PER_MIN = 30
 
 
 @dataclass
@@ -37,7 +39,7 @@ Upstreams = Callable[[], list[tuple[str, int]]]
 
 class DnsProxy:
     def __init__(self, get_config: Callable[[], DnsConfig | None], upstreams: Upstreams,
-                 emit: Callable[[str], None], port: int = 53, timeout: float = 2.0) -> None:
+                 emit: Callable[[str, str], None], port: int = 53, timeout: float = 2.0) -> None:
         self._get_config = get_config
         self._upstreams = upstreams
         self._emit = emit
@@ -45,6 +47,8 @@ class DnsProxy:
         self.port = port
         self._timeout = timeout
         self._throttle = Throttle(30.0)
+        self._query_throttle = Throttle(60.0)
+        self._recent: list[float] = []  # emission times, for the global cap
         self._throttle_lock = threading.Lock()
         self._cache: dict[tuple[str, int], tuple[float, list]] = {}
         self._cache_lock = threading.Lock()
@@ -174,8 +178,10 @@ class DnsProxy:
         if cfg is None:
             return self._forward(data, req, tcp)
         if decide_domain(name, cfg.rules) == Decision.block:
-            self._report(name)
+            self._report(name, "blocked_domain")
             return self._blocked_reply(req, qtype)
+        if qtype in (QTYPE.A, QTYPE.AAAA):
+            self._report(name, "domain_query")
         if cfg.safe_search and qtype in (QTYPE.A, QTYPE.AAAA):
             target = safesearch_target(name)
             if target is not None:
@@ -184,14 +190,22 @@ class DnsProxy:
                     return safe
         return self._forward(data, req, tcp)
 
-    def _report(self, name: str) -> None:
+    def _report(self, name: str, kind: str) -> None:
+        """One event per second-level domain: ``blocked_domain`` (30 s) or ``domain_query`` (60 s)."""
+        subject = second_level(name)
+        if subject is None:
+            return
+        throttle = self._throttle if kind == "blocked_domain" else self._query_throttle
+        now = time.monotonic()
         with self._throttle_lock:
-            ok = self._throttle.allow(name, time.monotonic())
-        if ok:
-            try:
-                self._emit(name)
-            except Exception:  # noqa: BLE001
-                log.exception("blocked_domain event failed")
+            self._recent = [t for t in self._recent if now - t < 60.0]
+            if len(self._recent) >= MAX_EVENTS_PER_MIN or not throttle.allow(subject, now):
+                return
+            self._recent.append(now)
+        try:
+            self._emit(kind, subject)
+        except Exception:  # noqa: BLE001
+            log.exception("domain event failed")
 
     @staticmethod
     def _blocked_reply(req: DNSRecord, qtype: int) -> bytes:

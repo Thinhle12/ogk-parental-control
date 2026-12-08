@@ -219,7 +219,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
     if not dev:  # dev/run-console never touches the machine's DNS
         dns = DnsService(
             store, PowerShellNet(), paths.DB_DIR / "dns_saved.json",
-            lambda name: engine.emit(EventDraft(EventType.blocked_domain, tclock.now(), name)),
+            lambda kind, name: engine.emit(EventDraft(EventType(kind), tclock.now(), name)),
         )
         dns_thread = threading.Thread(target=dns.run, args=(stop,), name="ogk-dns", daemon=True)
         dns_thread.start()
