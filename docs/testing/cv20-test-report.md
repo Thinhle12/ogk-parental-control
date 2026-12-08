@@ -85,6 +85,9 @@ otepad.exe` để lấy SHA-256. 2. Phụ huynh tạo policy có luật `block` 
 | KT-30 | CSP chặn mã nội tuyến | Trên một trang `/dashboard`, thêm một `script` nội tuyến và một phần tử có `style` nội tuyến qua Console. | Script không chạy, style không áp dụng. | Đã chạy 2026-12-08: đạt | |
 | KT-31 | Điều khiển từ Dashboard | Bấm "Cộng giờ", lưu chính sách có luật `game.exe`, trả lời yêu cầu của trẻ. | Có thông báo thành công; lệnh và chính sách xuất hiện trong "Nhật ký"; yêu cầu biến khỏi danh sách chờ. Trên máy trẻ lệnh tới trong vài giây. | Phía Server đã chạy 2026-12-08: đạt. Phía máy trẻ chưa kiểm | |
 | KT-32 | Xóa dữ liệu cần gõ đúng tên | Vào "Thiết bị & dữ liệu", gõ sai rồi gõ đúng tên con. | Nút chỉ bật khi gõ đúng; sau khi xóa, tổng quan không còn dữ liệu. | Nút khóa/mở: đạt. Chưa bấm xóa thật | |
+| KT-33 | Màn hình "Hôm nay em đã dùng gì" | Trên máy trẻ, bấm phải biểu tượng OGK ở khay hệ thống, chọn "Hôm nay em đã dùng gì". | Cửa sổ hiện tổng thời gian, ứng dụng và trang đã dùng, số lần bị chặn bằng câu đơn giản, và "Ai đã đổi quy định của em?". Khớp với Dashboard của phụ huynh. | Chưa chạy trên máy thật | |
+| KT-34 | Màn hình trẻ khi mất mạng | Ngắt mạng, mở lại màn hình. | Hiện dữ liệu lần gần nhất (hoặc "Chưa lấy được dữ liệu" nếu chưa có), không treo. | Chưa chạy | |
+| KT-35 | `domain_query` chỉ có tên miền cấp hai | Vào `vi.wikipedia.org/wiki/Mèo`, chờ 1 phút, xem "Top tên miền" trên Dashboard. | Chỉ có `wikipedia.org`; không URL, không tên miền con. | Chưa chạy trên máy thật | |
 
 ## 5. Ảnh minh họa
 
