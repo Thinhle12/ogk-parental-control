@@ -25,6 +25,7 @@ def create_command(
         ip=client_ip(request),
     )
     db.commit()
+    request.app.state.hub.notify_command(device.id, cmd)  # non-blocking; the heartbeat delivers it anyway
     return {"id": cmd.id}
 
 

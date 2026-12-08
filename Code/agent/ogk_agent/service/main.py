@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import ssl
 import threading
 import time
 from typing import Callable
@@ -15,7 +16,11 @@ from ogk_agent.core.clock import SystemClock, TrustedClock
 from ogk_agent.core.enforcer import Mode
 from ogk_agent.ipc.pipe_server import PipeServer
 from ogk_agent.net.client import ApiClient, make_http
-from ogk_agent.net.sync import Syncer
+from ogk_agent.net.pinning import (
+    PIN_MISSING_MSG, PIN_UNREADABLE_MSG, PinMissing, pinned_context, require_pin,
+)
+from ogk_agent.net.realtime import RealtimeClient
+from ogk_agent.net.sync import Syncer, SyncOutcome
 from ogk_agent.service.engine import AgentEngine
 from ogk_agent.service.session import WtsSessions
 from ogk_agent.store.repo import Store
@@ -28,6 +33,7 @@ DEVICE_WAIT_SEC = 5.0
 PIPE_RETRY_SEC = 5.0
 MAX_TICK_FAILURES = 60
 SYNC_JOIN_SEC = 15.0
+REALTIME_JOIN_SEC = 3.0
 
 _BOOT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters"
 
@@ -84,7 +90,22 @@ def _wait_for_device(stop: threading.Event, wait_sec: float):
     return None, None
 
 
-def _sync_loop(syncer: Syncer, stop: threading.Event, wake: threading.Event) -> None:
+class _UnpinnedSync:
+    """Stands in for the Syncer of an https device without a pinned certificate.
+
+    It never connects; each sync cycle logs the error and the agent keeps enforcing offline.
+    Also used when the pinned PEM is missing or unreadable (``message`` says which).
+    """
+
+    def __init__(self, message: str = PIN_MISSING_MSG) -> None:
+        self.message = message
+
+    def run_once(self) -> SyncOutcome:
+        log.error(self.message)
+        return SyncOutcome(ok=False)
+
+
+def _sync_loop(syncer: Syncer | _UnpinnedSync, stop: threading.Event, wake: threading.Event) -> None:
     while not stop.is_set():
         wake.clear()  # a wake-up that arrives during run_once triggers the next run at once
         try:
@@ -94,6 +115,28 @@ def _sync_loop(syncer: Syncer, stop: threading.Event, wake: threading.Event) -> 
         except Exception:  # noqa: BLE001
             log.exception("sync failed")
         wake.wait(SYNC_SEC)
+
+
+def _realtime_loop(client: RealtimeClient) -> None:
+    try:
+        client.run()
+    except Exception:  # noqa: BLE001
+        log.exception("realtime channel failed; commands still arrive with the heartbeat")
+
+
+def start_realtime(api: ApiClient, store: Store, tclock: TrustedClock, wake: threading.Event,
+                   stop: threading.Event, device) -> threading.Thread | None:
+    """Start the ``ogk-realtime`` WebSocket thread (pinned like the HTTP client); None if it cannot."""
+    try:
+        pem = require_pin(device.server_url, device.ca_path)
+        ctx = pinned_context(pem) if pem is not None else None
+        client = RealtimeClient(api, store, tclock, wake, ssl_context=ctx, stop=stop)
+    except Exception:  # noqa: BLE001
+        log.exception("realtime channel not started; commands still arrive with the heartbeat")
+        return None
+    t = threading.Thread(target=_realtime_loop, args=(client,), name="ogk-realtime", daemon=True)
+    t.start()
+    return t
 
 
 def run_agent(
@@ -138,13 +181,29 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         on_sessions(sessions)
     engine = AgentEngine(store, tclock, clock, sessions, pipe)
 
-    http = http_factory(device.server_url, device.ca_path)
-    syncer = Syncer(ApiClient(http, store), store, tclock, engine.status)
+    http = None
+    api = None
+    try:
+        require_pin(device.server_url, device.ca_path)  # also for an injected http_factory
+        http = http_factory(device.server_url, device.ca_path)
+    except PinMissing:
+        syncer: Syncer | _UnpinnedSync = _UnpinnedSync()
+    except (OSError, ssl.SSLError):  # pinned PEM deleted or corrupt: stay offline, keep enforcing
+        log.error(PIN_UNREADABLE_MSG)
+        syncer = _UnpinnedSync(PIN_UNREADABLE_MSG)
+    else:
+        api = ApiClient(http, store)  # shared by both threads (one token refresh at a time)
+        syncer = Syncer(api, store, tclock, engine.status)
     wake = threading.Event()
     sync_thread = threading.Thread(
         target=_sync_loop, args=(syncer, stop, wake), name="ogk-sync", daemon=True
     )
     sync_thread.start()
+    realtime_thread = None
+    if api is None:
+        log.error("realtime channel not started: %s", syncer.message)
+    else:
+        realtime_thread = start_realtime(api, store, tclock, wake, stop, device)
 
     failures = 0
     last_ack = pipe.lock_ack_at
@@ -176,8 +235,12 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         pipe.stop()
         stop.set()
         wake.set()
+        if realtime_thread is not None:
+            realtime_thread.join(REALTIME_JOIN_SEC)
+            if realtime_thread.is_alive():
+                log.warning("realtime thread did not stop within %ss", REALTIME_JOIN_SEC)
         sync_thread.join(SYNC_JOIN_SEC)
         if sync_thread.is_alive():
             log.warning("sync thread did not stop within %ss", SYNC_JOIN_SEC)
-        else:
+        elif http is not None and (realtime_thread is None or not realtime_thread.is_alive()):
             http.close()

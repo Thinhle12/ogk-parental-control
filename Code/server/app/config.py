@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./ogk.db"
     signing_key_b64: str | None = None
     signing_key_file: str = "./data/signing_key.b64"
+    data_key_b64: str | None = None
+    data_key_file: str = "./data/data_key.b64"
     report_tz: str = "Asia/Ho_Chi_Minh"
     cookie_secure: bool = True
     retention_days: int = 90

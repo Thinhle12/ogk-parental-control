@@ -1,8 +1,13 @@
 import base64
+import sys
+
+import pytest
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.config import Settings
+from app.main import create_app
+from app.security.keyfile import KeyUnreadable
 from app.security.signing import load_private_key, public_key_b64, sign_policy, verify_policy
 
 
@@ -66,3 +71,73 @@ def test_generating_key_file_logs_warning(tmp_path, caplog):
         caplog.clear()
         load_private_key(s)  # second load reads the file: no warning
         assert caplog.text == ""
+
+
+def _raw_b64():
+    raw = Ed25519PrivateKey.generate().private_bytes_raw()
+    return raw, base64.b64encode(raw).decode("ascii")
+
+
+win_only = pytest.mark.skipif(sys.platform != "win32", reason="DPAPI is Windows-only")
+
+
+@win_only
+def test_new_key_file_is_dpapi_protected(tmp_path):
+    path = tmp_path / "key.b64"
+    load_private_key(Settings(signing_key_b64=None, signing_key_file=str(path)))
+    assert path.read_text().startswith("dpapi:v1:")
+
+
+@win_only
+def test_legacy_plain_key_file_still_loads_and_is_rewritten(tmp_path):
+    raw, b64 = _raw_b64()
+    path = tmp_path / "key.b64"
+    path.write_text(b64)
+    s = Settings(signing_key_b64=None, signing_key_file=str(path))
+    assert load_private_key(s).private_bytes_raw() == raw
+    assert path.read_text().startswith("dpapi:v1:")
+    assert b64 not in path.read_text()
+    assert load_private_key(s).private_bytes_raw() == raw
+
+
+@win_only
+def test_unreadable_key_file_aborts_without_overwrite(tmp_path):
+    path = tmp_path / "key.b64"
+    path.write_text("dpapi:v1:AAAAbroken")
+    before = path.read_bytes()
+    with pytest.raises(KeyUnreadable):
+        load_private_key(Settings(signing_key_b64=None, signing_key_file=str(path)))
+    assert path.read_bytes() == before
+
+
+def test_garbage_plain_key_file_aborts_without_overwrite(tmp_path):
+    path = tmp_path / "key.b64"
+    path.write_text("!!not base64 or too short")
+    before = path.read_bytes()
+    with pytest.raises(KeyUnreadable):
+        load_private_key(Settings(signing_key_b64=None, signing_key_file=str(path)))
+    assert path.read_bytes() == before
+
+
+def test_env_key_takes_precedence(tmp_path):
+    raw, b64 = _raw_b64()
+    path = tmp_path / "key.b64"
+    load_private_key(Settings(signing_key_b64=None, signing_key_file=str(path)))
+    s = Settings(signing_key_b64=b64, signing_key_file=str(path))
+    assert load_private_key(s).private_bytes_raw() == raw
+
+
+def test_create_app_fails_clearly_on_unreadable_key(tmp_path):
+    path = tmp_path / "key.b64"
+    path.write_text("garbage-not-a-key")
+    s = Settings(
+        database_url=f"sqlite:///{tmp_path / 'x.db'}", signing_key_b64=None, signing_key_file=str(path)
+    )
+    with pytest.raises(KeyUnreadable, match="same Windows account"):
+        create_app(s)
+    assert path.read_text() == "garbage-not-a-key"
+
+
+def test_data_key_settings_defaults():
+    s = Settings()
+    assert s.data_key_b64 is None and s.data_key_file == "./data/data_key.b64"

@@ -41,13 +41,15 @@ Phụ huynh tạo mã ghép đôi trên server (`POST /enroll/pairing-codes`). T
 ```powershell
 & "C:\Program Files\OGK\ogk-agent.exe" enroll `
     --server https://<server>:8443 --code <MA-GHEP-DOI> `
-    --windows-user <tai-khoan-cua-tre> --ca <duong-dan-ca.pem> `
+    --windows-user <tai-khoan-cua-tre> --cert-sha256 <SHA-256-chung-chi-server> `
     --child-name "Be An" --birth-year 2014 --device-name "May cua An"
 & "C:\Program Files\OGK\ogk-agent.exe" status
 ```
 
 - `--windows-user` là tài khoản Windows của trẻ. Tài khoản này không được thuộc nhóm Administrators, nếu không lệnh enroll bị từ chối (exit 2).
-- `--ca` là chứng chỉ CA để tin cậy server dùng chứng chỉ tự ký. `--server-pubkey` (tùy chọn) ghim sẵn khóa kiểm tra chữ ký chính sách; nếu bỏ qua, agent lấy `server_public_key` từ phản hồi `POST /enroll/claim`.
+- `--cert-sha256` (bắt buộc với `https://`) là SHA-256 của chứng chỉ server (hex, chấp nhận dấu `:`). Agent so khớp trước khi gửi mã ghép đôi; sai thì thoát mã 3 và không lưu gì; khớp thì ghim chứng chỉ vào `C:\ProgramData\OGK\pinned_server.pem`. Tên máy trong `--server` phải có trong SAN của chứng chỉ. `http://` hoặc `--ca` (CA thường, không ghim) chỉ dùng được kèm `--dev` (phòng lab). `--server-pubkey` (tùy chọn) ghim sẵn khóa kiểm tra chữ ký chính sách; nếu bỏ qua, agent lấy `server_public_key` từ phản hồi `POST /enroll/claim`.
+- Lấy mã cho `--cert-sha256` trên máy chủ: `cd Code\server; .venv\Scripts\python -m app.tools.cert_fingerprint cert.pem`. Phụ huynh chuyển mã này sang máy của trẻ qua kênh riêng (gõ tay, giấy, tin nhắn), không lấy từ chính kết nối mạng tới server.
+- `--dev`: chế độ phòng lab. Chỉ với `--dev` mới được dùng `http://` (token đi không mã hóa) hoặc `--ca <file>` (tin một CA, không ghim). Không bao giờ dùng `--dev` trên máy thật của trẻ.
 - `--child-name` và `--birth-year` chỉ cần khi mã ghép đôi chưa gắn với hồ sơ trẻ.
 - Khởi động dịch vụ sau khi enroll: `Start-Service OGKAgent`. Dịch vụ tự chạy cùng Windows.
 - **Ghim icon khay:** Windows 11 đưa icon mới vào vùng ẩn (^). Phụ huynh nên kéo icon OGK ra thanh tác vụ.
@@ -66,12 +68,26 @@ Demo giao diện không cần agent: `.venv\Scripts\python -m ogk_agent.helper.m
 
 ![Màn hình khóa demo](../../docs/testing/img/helper-lock-demo.png)
 
+## 4a. Ghim chứng chỉ và kênh lệnh thời gian thực
+
+- Sau `enroll`, mọi kết nối HTTP và WebSocket chỉ tin đúng chứng chỉ đã ghim (`pinned_server.pem`), không bao giờ quay về kho chứng chỉ của hệ thống. Lệnh đi qua WebSocket `wss://<server>/ws/device` tới Agent trong vài chục mili giây (đo trên loopback có TLS: khoảng 0,03–0,05 giây); heartbeat 60 giây vẫn chạy và giao lại lệnh nếu WebSocket rớt.
+- **Đổi chứng chỉ thì phải ghép đôi lại.** Chứng chỉ server hết hạn, được cấp lại, hoặc tên máy trong `--server` không còn nằm trong SAN: Agent từ chối kết nối (log `server certificate does not match the pinned certificate`) và **ở trạng thái offline** cho tới khi Administrator chạy lại `enroll` với mã ghép đôi mới và `--cert-sha256` mới. Trong lúc offline, Agent vẫn cưỡng chế theo chính sách đã lưu.
+- **File chứng chỉ ghim bị xoá hoặc hỏng** (`pinned_server.pem`): service không dừng; log một dòng ERROR `pinned certificate missing or unreadable; re-enroll with --cert-sha256`, không mở WebSocket, mỗi chu kỳ đồng bộ ghi lại lỗi đó và vẫn cưỡng chế offline theo chính sách đã lưu cho tới khi `enroll` lại.
+
+## 4b. Bảo vệ token (DPAPI)
+
+- Access token và refresh token trong `agent.db` được mã hóa bằng DPAPI **phạm vi máy** (tiền tố `dpapi:v1:`). DB cũ có token thô được tự mã hóa lại ở lần mở đầu tiên.
+- **Chặn được:** sao chép `agent.db` (hoặc ổ đĩa, bản sao lưu) sang máy khác rồi đọc token; mở file bằng công cụ SQLite hay `strings` chỉ thấy chuỗi đã mã hóa.
+- **Không chặn được:** một tiến trình bất kỳ đang chạy **trên chính máy đó** gọi DPAPI phạm vi máy để giải mã. Lớp chặn ở đây là ACL của `%ProgramData%\OGK` (chỉ SYSTEM và Administrators), không phải DPAPI. Administrator của máy luôn đọc được token.
+- Token không giải mã được (DB chép từ máy khác, hoặc hỏng): Agent không crash; log một lần ERROR `stored device token cannot be decrypted; re-enroll this device`, coi thiết bị là `unenrolled` (không kết nối server, không cưỡng chế) và `ogk-agent status` in `device state: unenrolled` kèm gợi ý `enroll` lại.
+
 ## 5. Vị trí dữ liệu và log
 
 | Thứ | Vị trí |
 |---|---|
 | Thư mục dữ liệu | `%ProgramData%\OGK` (đổi bằng biến môi trường `OGK_DATA_DIR`) |
 | Cơ sở dữ liệu | `%ProgramData%\OGK\db\agent.db` (chỉ SYSTEM và Administrators truy cập) |
+| Chứng chỉ server đã ghim | `%ProgramData%\OGK\pinned_server.pem` |
 | Log dịch vụ | `%ProgramData%\OGK\logs\` |
 | Log helper | `%LOCALAPPDATA%\OGK\helper.log` (của tài khoản trẻ) |
 
@@ -102,8 +118,9 @@ Test thủ công trên máy thật/máy ảo (CV20): xem `docs/testing/cv20-test
 
 - Quota tính theo từng máy, không cộng dồn qua nhiều máy của cùng một trẻ. Mỗi máy chỉ hỗ trợ một tài khoản của trẻ.
 - Windows 11 mặc định ẩn icon khay mới; cần ghim icon ra thanh tác vụ.
-- Lệnh từ xa mất tới 60 giây mới có hiệu lực (theo chu kỳ heartbeat). Mức dưới 5 giây qua WebSocket thuộc sub-project 3.
-- Token lưu thô, chỉ được bảo vệ bằng ACL của thư mục dữ liệu. DPAPI thuộc sub-project 3.
+- Lệnh từ xa tới qua WebSocket dưới 5 giây; nếu WebSocket không kết nối được (mạng chặn, proxy), lệnh vẫn tới qua heartbeat trong tối đa 60 giây.
+- Token mã hóa bằng DPAPI phạm vi máy: chống sao chép file, không chống tiến trình chạy trên cùng máy (xem mục 4b).
+- Đổi chứng chỉ server làm Agent offline cho tới khi ghép đôi lại (xem mục 4a).
 - Màn hình khóa là một cửa sổ, không phải khóa mức hệ điều hành; tài khoản Administrator có thể dừng dịch vụ.
 - Khởi động lại khi không có mạng rồi chỉnh giờ hệ thống tiến lên có thể giúp trẻ có thêm một ngày quota. Đồng bộ lần sau sẽ sửa lại ngày nhưng giờ đã dùng không lấy lại được.
 - Cửa sổ khóa không tự phủ lên màn hình mới cắm vào trong lúc đang khóa.

@@ -1,3 +1,7 @@
+import contextlib
+import hashlib
+import logging
+from datetime import datetime, timezone
 import signal
 import threading
 
@@ -5,13 +9,18 @@ import pytest
 
 from ogk_agent import cli, paths
 from ogk_agent.core.enforcer import Decision
+from ogk_agent.net.pinning import der_to_pem
 from ogk_agent.service import engine as engine_mod
 from ogk_agent.service import main as service_main
 from ogk_agent.service.engine import SessionInfo
-from ogk_agent.store.repo import Store
+from ogk_agent.store.repo import Device, Store
 
 
 _REAL_LOCAL_GROUPS = cli.local_groups
+_REAL_START_REALTIME = service_main.start_realtime
+
+_FAKE_DER = b"\x30\x03\x02\x01\x07"  # served by the stubbed fetch_server_cert
+_FAKE_SHA = hashlib.sha256(_FAKE_DER).hexdigest()
 
 
 @pytest.fixture(autouse=True)
@@ -22,12 +31,30 @@ def data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "is_user_admin", lambda: True)  # enroll/install run elevated
     # Real DACLs would lock the test user out of its own tmp dir; covered by the acl tests.
     monkeypatch.setattr(cli, "secure_dirs", lambda: paths.DB_DIR.mkdir(parents=True, exist_ok=True))
+    # No real TLS server behind https://testserver: the pinned fetch returns a fixed DER.
+    monkeypatch.setattr(cli, "fetch_server_cert", lambda host, port: _FAKE_DER)
     return d
+
+
+@pytest.fixture(autouse=True)
+def realtime_starts(monkeypatch):
+    """No real WebSocket from run-console tests (covered by test_realtime); records the calls."""
+    calls = []
+    monkeypatch.setattr(service_main, "start_realtime", lambda *a, **kw: calls.append((a, kw)))
+    return calls
 
 
 def _enroll_argv(code, *extra):
     return ["enroll", "--server", "https://testserver", "--code", code, "--windows-user", "kid",
-            *extra]
+            "--cert-sha256", _FAKE_SHA, *extra]
+
+
+def _saved_device():
+    """The enrolled device, or None; closes its connection (no DB is created)."""
+    if not paths.DB_PATH.exists():
+        return None
+    with contextlib.closing(Store(paths.DB_PATH)) as st:
+        return st.get_device()
 
 
 def _factory(server):
@@ -47,7 +74,7 @@ def test_enroll_saves_device_and_pubkey(server, pairing_code, data_dir, capsys):
     rc = cli.main(_enroll_argv(pairing_code, "--server-pubkey", server.server_pubkey),
                   http_factory=_factory(server))
     assert rc == 0
-    dev = Store(paths.DB_PATH).get_device()
+    dev = _saved_device()
     assert dev.state == "enrolled"
     assert dev.server_pubkey_b64 == server.server_pubkey
     assert dev.windows_user == "kid"
@@ -57,11 +84,214 @@ def test_enroll_saves_device_and_pubkey(server, pairing_code, data_dir, capsys):
     assert dev.access_token not in out and dev.refresh_token not in out
 
 
+def test_enroll_closes_its_database_connection(server, pairing_code, data_dir, monkeypatch):
+    closed = []
+
+    class RecordingStore(cli.Store):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    monkeypatch.setattr(cli, "Store", RecordingStore)
+    assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
+    assert closed  # not left to the garbage collector (ResourceWarning: unclosed database)
+
+
 def test_enroll_rejects_pubkey_mismatch(server, pairing_code, data_dir):
     rc = cli.main(_enroll_argv(pairing_code, "--server-pubkey", "AAAA"),
                   http_factory=_factory(server))
     assert rc == 3
-    assert not paths.DB_PATH.exists() or Store(paths.DB_PATH).get_device() is None
+    assert _saved_device() is None
+
+
+# ---- certificate pinning (https) ----------------------------------------
+
+
+def _https_argv(code, *extra):
+    return ["enroll", "--server", "https://testserver", "--code", code, "--windows-user", "kid",
+            *extra]
+
+
+@pytest.fixture
+def fetched(monkeypatch):
+    seen = []
+
+    def fake_fetch(host, port):
+        seen.append((host, port))
+        return _FAKE_DER
+
+    monkeypatch.setattr(cli, "fetch_server_cert", fake_fetch)
+    return seen
+
+
+def _recording_factory(server, calls):
+    def factory(url, ca):
+        calls.append((url, ca))
+        return server
+    return factory
+
+
+def _pem_path():
+    return paths.DATA_DIR / "pinned_server.pem"
+
+
+def test_enroll_https_requires_cert_sha256(server, pairing_code, fetched, capsys):
+    calls = []
+    rc = cli.main(_https_argv(pairing_code), http_factory=_recording_factory(server, calls))
+    assert rc == 2 and calls == [] and fetched == []
+    assert "--cert-sha256" in capsys.readouterr().err
+    assert not paths.DB_PATH.exists()
+
+
+def test_enroll_bad_cert_sha256_format_exit_2(server, pairing_code, fetched):
+    calls = []
+    rc = cli.main(_https_argv(pairing_code, "--cert-sha256", "abc"),
+                  http_factory=_recording_factory(server, calls))
+    assert rc == 2 and calls == [] and fetched == []
+
+
+def test_enroll_wrong_fingerprint_exit_3_saves_nothing(server, pairing_code, fetched, capsys):
+    calls = []
+    rc = cli.main(_https_argv(pairing_code, "--cert-sha256", hashlib.sha256(b"other").hexdigest()),
+                  http_factory=_recording_factory(server, calls))
+    assert rc == 3
+    assert fetched == [("testserver", 443)]
+    assert calls == []  # nothing (no pairing code) was sent over the unverified channel
+    assert not _pem_path().exists()
+    assert _saved_device() is None
+    err = capsys.readouterr().err
+    assert "does not match" in err and pairing_code not in err
+
+
+def test_enroll_right_fingerprint_saves_pem_and_ca_path(server, pairing_code, fetched):
+    calls = []
+    colon = ":".join(_FAKE_SHA[i:i + 2] for i in range(0, 64, 2)).upper()
+    rc = cli.main(_https_argv(pairing_code, "--cert-sha256", colon),
+                  http_factory=_recording_factory(server, calls))
+    assert rc == 0
+    pem = _pem_path()
+    assert pem.read_text() == der_to_pem(_FAKE_DER)
+    assert calls == [("https://testserver", str(pem))]
+    dev = _saved_device()
+    assert dev.ca_path == str(pem) and dev.server_url == "https://testserver"
+    assert not list(paths.DATA_DIR.glob("*.tmp"))
+
+
+def test_enroll_custom_port_is_used_for_fetch(server, pairing_code, fetched):
+    argv = ["enroll", "--server", "https://testserver:8443", "--code", pairing_code,
+            "--windows-user", "kid", "--cert-sha256", _FAKE_SHA]
+    assert cli.main(argv, http_factory=_factory(server)) == 0
+    assert fetched == [("testserver", 8443)]
+
+
+def test_enroll_pinned_claim_rejected_leaves_no_pem(server, fetched):
+    rc = cli.main(_https_argv("BADCODE1", "--cert-sha256", _FAKE_SHA), http_factory=_factory(server))
+    assert rc == 3
+    assert not _pem_path().exists()
+    assert not list(paths.DATA_DIR.glob("*.tmp"))
+    assert _saved_device() is None
+
+
+def test_enroll_pinned_claim_rejected_keeps_previous_pem(server, fetched, data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _pem_path().write_text("previous")
+    rc = cli.main(_https_argv("BADCODE1", "--cert-sha256", _FAKE_SHA), http_factory=_factory(server))
+    assert rc == 3
+    assert _pem_path().read_text() == "previous"
+
+
+def test_enroll_fetch_failure_exit_3(server, pairing_code, monkeypatch):
+    def boom(host, port):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(cli, "fetch_server_cert", boom)
+    rc = cli.main(_https_argv(pairing_code, "--cert-sha256", _FAKE_SHA), http_factory=_factory(server))
+    assert rc == 3
+    assert not _pem_path().exists()
+
+
+def test_enroll_http_without_dev_exit_2(server, pairing_code, capsys):
+    calls = []
+    argv = ["enroll", "--server", "http://testserver", "--code", pairing_code, "--windows-user", "kid"]
+    assert cli.main(argv, http_factory=_recording_factory(server, calls)) == 2
+    assert calls == []
+    assert "--dev" in capsys.readouterr().err
+
+
+def test_enroll_http_with_dev_ok(server, pairing_code):
+    calls = []
+    argv = ["enroll", "--server", "http://testserver", "--code", pairing_code, "--windows-user", "kid",
+            "--dev"]
+    assert cli.main(argv, http_factory=_recording_factory(server, calls)) == 0
+    assert calls == [("http://testserver", None)]
+    assert _saved_device().ca_path is None
+    assert not _pem_path().exists()
+
+
+def test_enroll_dev_https_with_plain_ca(server, pairing_code, tmp_path, fetched):
+    ca = tmp_path / "lab-ca.pem"
+    ca.write_text("ca")
+    calls = []
+    rc = cli.main(_https_argv(pairing_code, "--dev", "--ca", str(ca)),
+                  http_factory=_recording_factory(server, calls))
+    assert rc == 0 and fetched == []
+    assert calls == [("https://testserver", str(ca.resolve()))]
+
+
+def test_enroll_other_scheme_exit_2(server, pairing_code):
+    argv = ["enroll", "--server", "ftp://testserver", "--code", pairing_code, "--windows-user", "kid",
+            "--dev"]
+    assert cli.main(argv, http_factory=_factory(server)) == 2
+
+
+def test_enroll_dev_ca_with_cert_sha256_exit_2(server, pairing_code, tmp_path, fetched):
+    calls = []
+    rc = cli.main(_https_argv(pairing_code, "--dev", "--ca", str(tmp_path / "ca.pem"),
+                              "--cert-sha256", _FAKE_SHA),
+                  http_factory=_recording_factory(server, calls))
+    assert rc == 2 and calls == [] and fetched == []
+
+
+@pytest.mark.parametrize("url", [
+    "https://testserver:99999", "https://testserver:abc", "https://" + "a" * 64 + ".example",
+    "https://[::1", "https://",
+])
+def test_enroll_malformed_server_url_exit_2(server, pairing_code, fetched, url, capsys):
+    calls = []
+    argv = ["enroll", "--server", url, "--code", pairing_code, "--windows-user", "kid",
+            "--cert-sha256", _FAKE_SHA]
+    assert cli.main(argv, http_factory=_recording_factory(server, calls)) == 2
+    assert calls == [] and fetched == []
+    assert "--server" in capsys.readouterr().err
+
+
+def test_enroll_fetch_unicode_error_exit_3(server, pairing_code, monkeypatch):
+    def boom(host, port):
+        raise UnicodeError("label too long")
+
+    monkeypatch.setattr(cli, "fetch_server_cert", boom)
+    rc = cli.main(_https_argv(pairing_code, "--cert-sha256", _FAKE_SHA), http_factory=_factory(server))
+    assert rc == 3
+    assert not _pem_path().exists()
+
+
+def test_enroll_restore_failure_keeps_rc(server, fetched, data_dir, monkeypatch, capsys):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _pem_path().write_text("previous")
+    real = cli._write_atomic
+    writes = []
+
+    def flaky(path, data):
+        writes.append(path)
+        if len(writes) > 1:
+            raise OSError("disk full")
+        real(path, data)
+
+    monkeypatch.setattr(cli, "_write_atomic", flaky)
+    rc = cli.main(_https_argv("BADCODE1", "--cert-sha256", _FAKE_SHA), http_factory=_factory(server))
+    assert rc == 3  # the claim rejection, not the restore failure
+    err = capsys.readouterr().err
+    assert "could not restore" in err and "disk full" in err
 
 
 class _ClosingHttp:
@@ -182,7 +412,7 @@ def test_status_never_prints_tokens(server, pairing_code, capsys):
     capsys.readouterr()
     assert cli.main(["status"]) == 0
     out = capsys.readouterr().out
-    dev = Store(paths.DB_PATH).get_device()
+    dev = _saved_device()
     assert dev.access_token not in out and dev.refresh_token not in out
     for needle in ("enrolled", "kid", "https://testserver", "policy", "queued", "last_successful_sync_at"):
         assert needle in out
@@ -191,6 +421,27 @@ def test_status_never_prints_tokens(server, pairing_code, capsys):
 def test_status_not_enrolled(capsys):
     assert cli.main(["status"]) == 0
     assert "not enrolled" in capsys.readouterr().out
+
+
+def _tamper_token():
+    """What a DB copied from another machine looks like: the token blob does not decrypt here."""
+    import sqlite3
+    from ogk_shared import dpapi
+    c = sqlite3.connect(str(paths.DB_PATH))
+    c.execute("UPDATE device SET access_token=?", (dpapi.to_text(b"not-a-valid-blob"),))
+    c.commit()
+    c.close()
+
+
+def test_status_undecryptable_token_says_reenroll(server, pairing_code, capsys):
+    """M3: status shows the unenrolled state and the re-enroll hint instead of a traceback."""
+    assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
+    _tamper_token()
+    capsys.readouterr()
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "device state: unenrolled" in out
+    assert "re-enroll" in out
 
 
 def test_bad_arguments_exit_2(capsys):
@@ -570,3 +821,151 @@ def _grant_me_full(path):
         str(path), win32security.SE_FILE_OBJECT,
         win32security.DACL_SECURITY_INFORMATION | win32security.UNPROTECTED_DACL_SECURITY_INFORMATION,
         None, None, dacl, None)
+
+
+def test_run_console_unpinned_https_device_stays_offline(data_dir, monkeypatch, caplog, realtime_starts):
+    """An SP1-era device (https, no pinned cert) never connects; enforcement keeps ticking."""
+    paths.DB_DIR.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(Store(paths.DB_PATH)) as st:
+        st.save_device(Device(
+            "https://testserver", None, 7, 3, "a", "r", datetime(2026, 12, 7, tzinfo=timezone.utc),
+            "pk", datetime(2026, 12, 1, tzinfo=timezone.utc), "enrolled", "kid",
+        ))
+    monkeypatch.setattr(service_main, "PipeServer", lambda allowed, **kw: FakePipe())
+    monkeypatch.setattr(service_main, "WtsSessions", FakeSessions)
+    monkeypatch.setattr(service_main, "TICK_SEC", 0.02)
+    caplog.set_level(logging.ERROR)
+    msg = "device has no pinned certificate; re-enroll with --cert-sha256"
+    ticks = []
+    real_tick = engine_mod.AgentEngine.tick
+
+    def tick(self) -> Decision:
+        d = real_tick(self)
+        ticks.append(d)
+        logged = any(msg in r.getMessage() for r in caplog.records)
+        if (len(ticks) >= 2 and logged) or len(ticks) > 500:
+            signal.raise_signal(signal.SIGINT)  # what Ctrl+C does
+        return d
+
+    monkeypatch.setattr(engine_mod.AgentEngine, "tick", tick)
+    calls = []
+    rc = cli.main(["run-console", "--dev"], http_factory=lambda u, c: calls.append((u, c)))
+    assert rc == 0
+    assert calls == []  # never built a client, so nothing went out unpinned
+    assert realtime_starts == []  # no WebSocket either
+    assert len(ticks) >= 2
+    assert any(msg in r.getMessage() and r.levelno == logging.ERROR for r in caplog.records)
+    assert not any("sync failed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("damage", ["missing", "garbage"])
+def test_run_console_unreadable_pinned_pem_stays_offline(data_dir, monkeypatch, caplog, realtime_starts,
+                                                         damage):
+    """I1: a deleted or corrupt pinned PEM must not crash-loop the service; enforcement keeps ticking."""
+    paths.DB_DIR.mkdir(parents=True, exist_ok=True)
+    pem = paths.DATA_DIR / "pinned_server.pem"
+    if damage == "garbage":
+        pem.write_text("not a certificate\n", encoding="ascii")
+    with contextlib.closing(Store(paths.DB_PATH)) as st:
+        st.save_device(Device(
+            "https://testserver", str(pem), 7, 3, "a", "r", datetime(2026, 12, 7, tzinfo=timezone.utc),
+            "pk", datetime(2026, 12, 1, tzinfo=timezone.utc), "enrolled", "kid",
+        ))
+    monkeypatch.setattr(service_main, "PipeServer", lambda allowed, **kw: FakePipe())
+    monkeypatch.setattr(service_main, "WtsSessions", FakeSessions)
+    monkeypatch.setattr(service_main, "TICK_SEC", 0.02)
+    caplog.set_level(logging.ERROR)
+    msg = "pinned certificate missing or unreadable; re-enroll with --cert-sha256"
+    ticks = []
+    real_tick = engine_mod.AgentEngine.tick
+
+    def tick(self) -> Decision:
+        d = real_tick(self)
+        ticks.append(d)
+        logged = any(msg in r.getMessage() for r in caplog.records)
+        if (len(ticks) >= 2 and logged) or len(ticks) > 500:
+            signal.raise_signal(signal.SIGINT)
+        return d
+
+    monkeypatch.setattr(engine_mod.AgentEngine, "tick", tick)
+    from ogk_agent.net.client import make_http
+    rc = cli.main(["run-console", "--dev"], http_factory=make_http)  # the real factory
+    assert rc == 0
+    assert realtime_starts == []
+    assert len(ticks) >= 2
+    assert any(msg in r.getMessage() and r.levelno == logging.ERROR for r in caplog.records)
+    assert not any("sync failed" in r.getMessage() for r in caplog.records)
+
+
+def test_run_console_undecryptable_token_keeps_ticking(server, pairing_code, monkeypatch, caplog):
+    """M3: a token that cannot be decrypted must not crash-loop the service loop."""
+    assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
+    _tamper_token()
+    monkeypatch.setattr(service_main, "PipeServer", lambda allowed, **kw: FakePipe())
+    monkeypatch.setattr(service_main, "WtsSessions", FakeSessions)
+    monkeypatch.setattr(service_main, "TICK_SEC", 0.02)
+    caplog.set_level(logging.WARNING)
+    ticks = []
+    real_tick = engine_mod.AgentEngine.tick
+
+    def tick(self) -> Decision:
+        d = real_tick(self)
+        ticks.append(d)
+        if len(ticks) >= 3:
+            signal.raise_signal(signal.SIGINT)
+        return d
+
+    monkeypatch.setattr(engine_mod.AgentEngine, "tick", tick)
+    rc = cli.main(["run-console", "--dev"], http_factory=_factory(server))
+    assert rc == 0
+    assert len(ticks) >= 3
+    assert not any("tick failed" in r.getMessage() for r in caplog.records)
+    assert not any("sync failed" in r.getMessage() for r in caplog.records)
+    errs = [r for r in caplog.records
+            if "stored device token cannot be decrypted; re-enroll this device" in r.getMessage()]
+    assert len(errs) == 1
+
+
+def test_run_console_starts_realtime_thread(server, pairing_code, monkeypatch, realtime_starts):
+    assert cli.main(_enroll_argv(pairing_code), http_factory=_factory(server)) == 0
+    monkeypatch.setattr(service_main, "PipeServer", lambda allowed, **kw: FakePipe())
+    monkeypatch.setattr(service_main, "WtsSessions", FakeSessions)
+    monkeypatch.setattr(service_main, "TICK_SEC", 0.02)
+    made = []
+
+    class FakeRealtime:
+        def __init__(self, api, store, tclock, wake, *, ssl_context, stop):
+            made.append(self)
+            self.api, self.store, self.wake, self.ssl_context, self.stop = api, store, wake, ssl_context, stop
+            self.ran = threading.Event()
+
+        def run(self):
+            self.ran.set()
+            self.stop.wait()
+
+    monkeypatch.setattr(service_main, "start_realtime", _REAL_START_REALTIME)
+    monkeypatch.setattr(service_main, "RealtimeClient", FakeRealtime)
+    monkeypatch.setattr(service_main, "pinned_context", lambda pem: ("CTX", pem))
+    seen = {}
+    ticks = []
+    real_tick = engine_mod.AgentEngine.tick
+
+    def tick(self) -> Decision:
+        d = real_tick(self)
+        ticks.append(d)
+        if made and made[0].ran.is_set() and "thread" not in seen:
+            seen["thread"] = [t for t in threading.enumerate() if t.name == "ogk-realtime"]
+        if "thread" in seen or len(ticks) > 500:
+            signal.raise_signal(signal.SIGINT)
+        return d
+
+    monkeypatch.setattr(engine_mod.AgentEngine, "tick", tick)
+    rc = cli.main(["run-console", "--dev"], http_factory=_factory(server))
+    assert rc == 0
+    assert len(made) == 1
+    rt = made[0]
+    assert rt.ssl_context == ("CTX", str(paths.DATA_DIR / "pinned_server.pem"))
+    assert len(seen["thread"]) == 1 and seen["thread"][0].daemon
+    assert rt.stop.is_set()
+    seen["thread"][0].join(2)
+    assert not seen["thread"][0].is_alive()  # stopped and joined with the agent

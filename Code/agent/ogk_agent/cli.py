@@ -9,16 +9,21 @@ import hashlib
 import os
 import signal
 import sys
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 import httpx
 
 from ogk_agent import acl, paths
 from ogk_agent.core.clock import LOCAL_TZ
 from ogk_agent.net.client import ApiError, NetworkError, claim, make_http
+from ogk_agent.net.pinning import (
+    der_to_pem, fetch_server_cert, fingerprint_matches, normalize_fingerprint,
+)
 from ogk_agent.store.repo import Device, Store
 
 SID_ADMINS = "S-1-5-32-544"
@@ -193,6 +198,69 @@ def _cmd_uninstall(args) -> int:
     return 0
 
 
+def _write_atomic(path: Path, data: bytes) -> None:
+    """Replace ``path`` with ``data`` via a temp file in the same folder; never leaves a .tmp."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _parse_server(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of an http(s) URL with a valid port and IDNA host, else None."""
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        host = parts.hostname
+        if scheme not in ("http", "https") or not host:
+            return None
+        port = parts.port or (443 if scheme == "https" else 80)  # ValueError if out of range
+        host.encode("idna")  # UnicodeError for an empty or over-long label
+    except (ValueError, UnicodeError):
+        return None
+    return scheme, host, port
+
+
+def _enroll_transport(args) -> tuple[str | None, str | None] | int:
+    """Validate scheme/pinning flags -> (normalized fingerprint or None, plain CA or None).
+
+    Returns an exit code (2) on a usage error. Nothing is sent anywhere here.
+    """
+    parsed = _parse_server(args.server)
+    if parsed is None:
+        _err("--server must be an http(s):// URL with a valid host and port")
+        return 2
+    scheme = parsed[0]
+    if args.ca and args.cert_sha256 is not None:
+        _err("use either --cert-sha256 (pinning) or --dev --ca (lab CA), not both")
+        return 2
+    if args.ca and not args.dev:
+        _err("--ca is only for --dev; pin the server with --cert-sha256")
+        return 2
+    if scheme == "http":
+        if not args.dev:
+            _err("http:// sends tokens unencrypted; use https:// with --cert-sha256 (or --dev for a lab)")
+            return 2
+        return None, None
+    if args.dev and args.ca:
+        return None, str(Path(args.ca).resolve())
+    if args.cert_sha256 is None:
+        _err("https:// requires --cert-sha256 (SHA-256 of the server certificate)")
+        return 2
+    try:
+        return normalize_fingerprint(args.cert_sha256), None
+    except ValueError as e:
+        _err(f"--cert-sha256: {e}")
+        return 2
+
+
 def _cmd_enroll(args, http_factory) -> int:
     if not is_user_admin():
         _err("enroll requires an elevated Administrator prompt")
@@ -205,7 +273,52 @@ def _cmd_enroll(args, http_factory) -> int:
     if is_admin_group_member(groups):
         _err(f"{args.windows_user} is a local Administrator; use a standard account for the child")
         return 2
-    ca = str(Path(args.ca).resolve()) if args.ca else None
+    checked = _enroll_transport(args)
+    if isinstance(checked, int):
+        return checked
+    pin, ca = checked
+    der = None
+    if pin is not None:
+        # TOFU by fingerprint: read the certificate unverified, but send nothing (no pairing
+        # code) until its SHA-256 matches what the operator copied from the server.
+        _, host, port = _parse_server(args.server)
+        try:
+            der = fetch_server_cert(host, port)
+        except (OSError, ValueError, UnicodeError) as e:
+            _err(f"cannot reach server: {e}")
+            return 3
+        if not fingerprint_matches(der, pin):
+            _err("server certificate SHA-256 does not match --cert-sha256; nothing sent, nothing saved")
+            return 3
+    try:
+        secure_dirs()  # before the pinned cert, the DB (and its -wal) are written
+    except Exception as e:  # noqa: BLE001
+        # Never write tokens into a folder whose DACL may not be locked down.
+        _err(f"cannot secure {paths.DB_DIR} ({e}); nothing saved")
+        return 2
+    previous_pem = None
+    if der is not None:
+        pem_path = paths.PINNED_CERT
+        previous_pem = pem_path.read_bytes() if pem_path.exists() else None
+        _write_atomic(pem_path, der_to_pem(der).encode("ascii"))
+        ca = str(pem_path)
+    rc = 1
+    try:
+        rc = _claim_and_save(args, http_factory, ca)
+    finally:
+        if rc != 0 and der is not None:
+            # Failed enroll: restore the pin of the previous enrollment (or leave none).
+            try:
+                if previous_pem is None:
+                    paths.PINNED_CERT.unlink(missing_ok=True)
+                else:
+                    _write_atomic(paths.PINNED_CERT, previous_pem)
+            except OSError as e:  # keep the original exit code
+                _err(f"could not restore {paths.PINNED_CERT} ({e})")
+    return rc
+
+
+def _claim_and_save(args, http_factory, ca: str | None) -> int:
     http = http_factory(args.server, ca)
     try:
         res = claim(http, args.code, fingerprint(),
@@ -222,17 +335,15 @@ def _cmd_enroll(args, http_factory) -> int:
     if args.server_pubkey is not None and args.server_pubkey != res.server_public_key:
         _err("server public key does not match --server-pubkey; nothing saved")
         return 3
+    store = Store(paths.DB_PATH)
     try:
-        secure_dirs()  # before the DB (and its -wal) is created
-    except Exception as e:  # noqa: BLE001
-        # Never write tokens into a folder whose DACL may not be locked down.
-        _err(f"cannot secure {paths.DB_DIR} ({e}); nothing saved")
-        return 2
-    Store(paths.DB_PATH).save_device(Device(
-        args.server, ca, res.device_id, res.child_id, res.access_token, res.refresh_token,
-        res.access_expires_at, res.server_public_key, datetime.now(timezone.utc), "enrolled",
-        args.windows_user,
-    ))
+        store.save_device(Device(
+            args.server, ca, res.device_id, res.child_id, res.access_token, res.refresh_token,
+            res.access_expires_at, res.server_public_key, datetime.now(timezone.utc), "enrolled",
+            args.windows_user,
+        ))
+    finally:
+        store.close()
     print(f"enrolled: device_id={res.device_id} child_id={res.child_id}")
     return 0
 
@@ -263,6 +374,8 @@ def _cmd_status(args) -> int:
     policy = store.get_policy()
     usage = store.get_usage(datetime.now(LOCAL_TZ).date())
     print(f"device state: {dev.state}")
+    if dev.state == "unenrolled":
+        print("hint: re-enroll this device (ogk-agent enroll ...)")
     print(f"device_id: {dev.device_id}  child_id: {dev.child_id}")
     print(f"windows_user: {dev.windows_user}")
     print(f"server_url: {dev.server_url}")
@@ -282,7 +395,9 @@ def _parser() -> argparse.ArgumentParser:
     e.add_argument("--server", required=True)
     e.add_argument("--code", required=True)
     e.add_argument("--windows-user", required=True)
-    e.add_argument("--ca")
+    e.add_argument("--cert-sha256", help="SHA-256 of the server certificate (hex, ':' allowed)")
+    e.add_argument("--ca", help="with --dev: plain CA file for https (no pinning)")
+    e.add_argument("--dev", action="store_true", help="lab only: allow http:// or --ca")
     e.add_argument("--device-name")
     e.add_argument("--child-name")
     e.add_argument("--birth-year", type=int)

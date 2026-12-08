@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
@@ -19,6 +20,9 @@ from ogk_agent.store.repo import Store, StoredPolicy
 log = logging.getLogger(__name__)
 
 BATCH = 500
+# Serializes mark + apply (+ un-mark on failure) across the sync and realtime threads, so a
+# concurrent duplicate never sees "already applied" for a command whose apply is still failing.
+_APPLY_LOCK = threading.Lock()
 
 
 @dataclass
@@ -54,6 +58,34 @@ def apply_command(store: Store, cmd: PendingCommand, local_now: datetime) -> lis
         return []
     log.warning("unknown command type %r (id %s) ignored", cmd.type, cmd.id)
     return []
+
+
+def process_command(store: Store, tclock: TrustedClock, cmd: PendingCommand) -> bool:
+    """Apply ``cmd`` exactly once per command id, whichever channel delivered it.
+
+    The heartbeat (sync thread) and the WebSocket (realtime thread) may deliver the same command;
+    ``mark_command_applied`` is a single INSERT OR IGNORE, so exactly one caller wins. Returns
+    True if the command was new, False for a duplicate id. The caller acks it either way.
+
+    If applying raises, the mark is removed and the exception propagates: the caller must NOT
+    ack, so the server delivers the command again (heartbeat or WebSocket reconnect).
+    """
+    cid = str(cmd.id)
+    with _APPLY_LOCK:
+        if not store.mark_command_applied(cid):
+            return False
+        try:
+            drafts = apply_command(store, cmd, tclock.local_now())
+            pol = store.get_policy()
+            dev = store.get_device()
+            for d in drafts:
+                store.enqueue(d, dev.device_id, pol.policy_id if pol else None)
+        except Exception:
+            log.warning("failed to apply command id=%s type=%s; not acked, will be redelivered",
+                        cmd.id, cmd.type, exc_info=True)
+            store.unmark_command_applied(cid)
+            raise
+    return True
 
 
 class Syncer:
@@ -119,18 +151,11 @@ class Syncer:
         return True
 
     def _process_commands(self, commands: list[PendingCommand]) -> None:
-        store = self._store
         for cmd in commands:
-            if store.mark_command_applied(str(cmd.id)):
-                try:
-                    now = self._tclock.local_now()
-                    drafts = apply_command(store, cmd, now)
-                    pol = store.get_policy()
-                    dev = store.get_device()
-                    for d in drafts:
-                        store.enqueue(d, dev.device_id, pol.policy_id if pol else None)
-                except Exception:
-                    log.warning("failed to apply command id=%s type=%s", cmd.id, cmd.type, exc_info=True)
+            try:
+                process_command(self._store, self._tclock, cmd)
+            except Exception:  # noqa: BLE001 - logged in process_command; no ack -> redelivered
+                continue
             try:
                 self._api.ack(cmd.id)
             except (NetworkError, ApiError) as exc:

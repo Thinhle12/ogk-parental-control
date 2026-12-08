@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "ogk-shared"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.6"]
+dependencies = ["pydantic>=2.6", 'pywin32; sys_platform == "win32"']
 
 [tool.setuptools]
 packages = ["ogk_shared"]

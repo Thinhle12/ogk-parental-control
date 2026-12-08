@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import os
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -78,6 +79,9 @@ def server(tmp_path):
     settings = Settings(
         database_url=f"sqlite:///{tmp_path / 'server.db'}",
         signing_key_b64=base64.b64encode(raw).decode("ascii"),
+        # Never let create_app generate a data key file in the working directory.
+        data_key_b64=base64.b64encode(os.urandom(32)).decode("ascii"),
+        data_key_file=str(tmp_path / "data_key.b64"),
         login_rate_limit=1000,
     )
     c = TestClient(create_app(settings), base_url="https://testserver", raise_server_exceptions=False)

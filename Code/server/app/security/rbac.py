@@ -1,4 +1,5 @@
 import secrets
+from collections.abc import Mapping
 
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
@@ -39,11 +40,19 @@ def require_parent(request: Request, db: Session = Depends(get_db)) -> Parent:
     return parent
 
 
-def require_device(request: Request, db: Session = Depends(get_db)) -> Device:
-    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+def bearer_token(headers: Mapping[str, str]) -> str | None:
+    """The token of an `Authorization: Bearer <token>` header (HTTP or WebSocket), else None."""
+    scheme, _, token = headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
+        return None
+    return token.strip()
+
+
+def require_device(request: Request, db: Session = Depends(get_db)) -> Device:
+    token = bearer_token(request.headers)
+    if token is None:
         raise _unauth()
-    return authenticate_access_token(db, token.strip())
+    return authenticate_access_token(db, token)
 
 
 def require_reader(child_id: int, request: Request, db: Session = Depends(get_db)) -> int:

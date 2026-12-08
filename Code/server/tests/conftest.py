@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 
 import base64
+import os
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -20,6 +21,8 @@ def settings(tmp_path):
     return Settings(
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         signing_key_b64=base64.b64encode(raw).decode("ascii"),
+        # Random per test: no fixed data key exists anywhere in the code or tests.
+        data_key_b64=base64.b64encode(os.urandom(32)).decode("ascii"),
         login_rate_limit=1000,
     )
 

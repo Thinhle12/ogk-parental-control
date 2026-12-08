@@ -1,13 +1,23 @@
 """HTTP client for the OGK server (Bearer auth, single refresh-and-retry)."""
 from __future__ import annotations
 
+import logging
+import ssl
+import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 import httpx
 
+from ogk_agent.net.pinning import pinned_context, require_pin
 from ogk_agent.store.repo import Store
+
+log = logging.getLogger(__name__)
+
+CERT_MISMATCH_MSG = "server certificate does not match the pinned certificate"
+# ensure_fresh_token refreshes an access token that expires within this margin
+REFRESH_MARGIN = timedelta(seconds=60)
 
 
 class NetworkError(Exception):
@@ -66,7 +76,35 @@ class HeartbeatResult:
 
 
 def make_http(server_url: str, ca_path: str | None) -> httpx.Client:
-    return httpx.Client(base_url=server_url, verify=ca_path or True, timeout=10)
+    """``ca_path`` is the pinned server certificate (or, with ``--dev``, a plain CA file).
+
+    Raises ``PinMissing`` for https:// without one: never falls back to system trust.
+    """
+    pem = require_pin(server_url, ca_path)
+    if pem is None:  # http:// (dev): no TLS at all
+        return httpx.Client(base_url=server_url, timeout=10)
+    # trust_env=False: SSL_CERT_FILE / SSL_CERT_DIR / proxy variables cannot widen trust.
+    return httpx.Client(base_url=server_url, verify=pinned_context(pem), timeout=10,
+                        trust_env=False)
+
+
+def _is_cert_failure(e: BaseException) -> bool:
+    seen: set[int] = set()
+    cur: BaseException | None = e
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(cur):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _network_error(e: httpx.RequestError) -> NetworkError:
+    """Map a transport error; a TLS verify failure is logged (never retried without the pin)."""
+    if _is_cert_failure(e):
+        log.error(CERT_MISMATCH_MSG)
+        return NetworkError(CERT_MISMATCH_MSG)
+    return NetworkError(str(e))
 
 
 def _utc(s: str) -> datetime:
@@ -99,7 +137,7 @@ def claim(
     try:
         r = http.post("/enroll/claim", json=body)
     except httpx.RequestError as e:
-        raise NetworkError(str(e)) from e
+        raise _network_error(e) from e
     if r.status_code >= 500:
         raise NetworkError(f"server error {r.status_code}")
     if r.status_code != 201:
@@ -119,6 +157,9 @@ class ApiClient:
         self._http = http
         self._store = store
         self.last_server_time: datetime | None = None
+        # The sync and realtime threads share this client. The server rotates the refresh token,
+        # so two concurrent refreshes would make the second one fail (-> Unenrolled).
+        self._refresh_lock = threading.Lock()
 
     def _send(self, method: str, path: str, json: dict | None, access: str) -> httpx.Response:
         try:
@@ -126,16 +167,23 @@ class ApiClient:
                 method, path, json=json, headers={"Authorization": f"Bearer {access}"}
             )
         except httpx.RequestError as e:
-            raise NetworkError(str(e)) from e
+            raise _network_error(e) from e
 
-    def _refresh(self) -> None:
-        dev = self._store.get_device()
-        if dev is None:
-            raise Unenrolled("no device")
+    def _refresh(self, stale_access: str) -> None:
+        """Refresh the tokens, unless another thread already replaced ``stale_access``."""
+        with self._refresh_lock:
+            dev = self._store.get_device()
+            if dev is None or not dev.refresh_token:  # none, or token undecryptable
+                raise Unenrolled("no device")
+            if dev.access_token != stale_access:
+                return
+            self._refresh_locked(dev)
+
+    def _refresh_locked(self, dev) -> None:
         try:
             r = self._http.post("/enroll/refresh", json={"refresh_token": dev.refresh_token})
         except httpx.RequestError as e:
-            raise NetworkError(str(e)) from e
+            raise _network_error(e) from e
         if r.status_code == 401:
             if _error_code(r) == "DEVICE_REVOKED":
                 raise DeviceRevoked()
@@ -152,11 +200,11 @@ class ApiClient:
 
     def _call(self, method: str, path: str, json: dict | None = None, ok_404: bool = False):
         dev = self._store.get_device()
-        if dev is None:
+        if dev is None or not dev.access_token:  # none, or token undecryptable
             raise Unenrolled("no device")
         r = self._send(method, path, json, dev.access_token)
         if r.status_code == 401 and _error_code(r) == "TOKEN_EXPIRED":
-            self._refresh()
+            self._refresh(dev.access_token)
             r = self._send(method, path, json, self._store.get_device().access_token)
         if r.status_code == 401 and _error_code(r) == "DEVICE_REVOKED":
             raise DeviceRevoked()
@@ -178,6 +226,22 @@ class ApiClient:
         if path == "/events" and r.status_code == 422:
             raise BatchRejected()
         raise ApiError(r.status_code, _error_code(r))
+
+    def ensure_fresh_token(self, rejected: str | None = None) -> str:
+        """The access token to present (e.g. on the WebSocket), refreshed first when needed.
+
+        Refreshes when the stored token expires within ``REFRESH_MARGIN`` or is ``rejected``
+        (the server refused it). Raises ``DeviceRevoked`` / ``Unenrolled`` / ``NetworkError``
+        like any other call.
+        """
+        dev = self._store.get_device()
+        if dev is None or not dev.access_token:  # none, or token undecryptable
+            raise Unenrolled("no device")
+        expiring = dev.access_expires_at - REFRESH_MARGIN <= datetime.now(timezone.utc)
+        if expiring or (rejected is not None and rejected == dev.access_token):
+            self._refresh(dev.access_token)
+            dev = self._store.get_device()
+        return dev.access_token
 
     def get_policy(self) -> PolicyEnvelope | None:
         r = self._call("GET", "/policy/current", ok_404=True)

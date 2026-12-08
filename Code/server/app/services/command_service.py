@@ -64,4 +64,6 @@ def ack_command(db: Session, device_id: int, command_id: int) -> None:
         raise not_found("Command")
     if command.acked_at is None:
         command.acked_at = clock.utcnow()
+        if command.delivered_at is None:  # pushed live over the WebSocket: delivered by now
+            command.delivered_at = command.acked_at
         db.commit()
