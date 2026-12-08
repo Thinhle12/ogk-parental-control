@@ -13,7 +13,7 @@ hidden = [
     "websockets.sync.client", "websockets.sync.connection", "websockets.extensions.permessage_deflate",
 ]
 # websockets resolves part of its API lazily (websockets/__init__.py): bundle the whole package.
-hidden += collect_submodules("websockets")
+hidden += collect_submodules("websockets") + collect_submodules("dnslib")
 datas = collect_data_files("tzdata")
 
 a_agent = Analysis(
