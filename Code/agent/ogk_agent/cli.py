@@ -362,6 +362,21 @@ def _cmd_run_console(args, http_factory) -> int:
     return 0
 
 
+def _cmd_hash(args) -> int:
+
+    h = hashlib.sha256()
+    try:
+        with open(args.path, "rb") as f:
+            while block := f.read(1024 * 1024):
+                h.update(block)
+    except OSError as e:
+        print(f"error: cannot read {args.path}: {e.strerror or e}", file=sys.stderr)
+        return 2
+    print(f"sha256: {h.hexdigest()}")
+    print(f"name: {os.path.basename(args.path).lower()}")
+    return 0
+
+
 def _cmd_status(args) -> int:
     if not paths.DB_PATH.exists():
         print("device: not enrolled")
@@ -405,6 +420,8 @@ def _parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run-console", help="run the agent in this console")
     r.add_argument("--dev", action="store_true", help="no helper-exe check on the pipe")
     sub.add_parser("status", help="show local state (never tokens)")
+    h = sub.add_parser("hash", help="print the SHA-256 of an executable, for app rules")
+    h.add_argument("path")
     return p
 
 
@@ -430,6 +447,8 @@ def main(
         return _cmd_enroll(args, http_factory)
     if args.command == "run-console":
         return _cmd_run_console(args, http_factory)
+    if args.command == "hash":
+        return _cmd_hash(args)
     return _cmd_status(args)
 
 
