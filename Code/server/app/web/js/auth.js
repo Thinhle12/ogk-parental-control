@@ -5,7 +5,7 @@ export function loginView(root, onDone) {
   clear(root);
   const err = h("p", { class: "err", role: "alert" });
   const email = h("input", { type: "email", required: true, autocomplete: "username" });
-  const pw = h("input", { type: "password", required: true, autocomplete: "current-password", minlength: "8" });
+  const pw = h("input", { type: "password", required: true, autocomplete: "current-password", minlength: "10" });
   let registering = false;
   const title = h("h1", {}, "Đăng nhập phụ huynh");
   const submit = h("button", { class: "pri", type: "submit" }, "Đăng nhập");
@@ -27,7 +27,7 @@ export function loginView(root, onDone) {
   } } },
   title,
   h("label", {}, "Email", email),
-  h("label", {}, "Mật khẩu (ít nhất 8 ký tự)", pw),
+  h("label", {}, "Mật khẩu (ít nhất 10 ký tự)", pw),
   err,
   h("div", { class: "row" }, submit, switcher));
 
