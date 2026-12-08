@@ -173,3 +173,14 @@ Bộ lọc DNS xử lý truy vấn trên chính máy trẻ. Chỉ **tên miền 
 - Phụ huynh xem mọi dữ liệu trên trong Dashboard, đổi chính sách, và xóa dữ liệu hoạt động bất kỳ lúc nào.
 - Trẻ xem được dữ liệu hoạt động của chính mình và ai đã đổi quy định (nhật ký thay đổi) ngay trên máy.
 - Mọi thay đổi chính sách đều có chữ ký, có số phiên bản và được ghi vào nhật ký thay đổi cùng giá trị cũ và mới.
+
+## Phạm vi sử dụng hợp pháp
+
+OGK chỉ dành cho **cha mẹ hoặc người giám hộ hợp pháp** quản lý máy tính của **con chưa thành niên mà mình có trách nhiệm chăm sóc**, trên máy do gia đình sở hữu.
+
+- **Không có chế độ ẩn.** Biểu tượng khay hệ thống luôn hiển thị khi Agent chạy và có thông báo khi khởi động. Nếu biểu tượng không hiển thị được, Agent tự ngừng áp dụng hạn chế.
+- **Không dùng để theo dõi người lớn, vợ chồng, đồng nghiệp hay người khác** khi họ không biết và không đồng ý. Đó có thể vi phạm quy định pháp luật về bảo vệ đời tư và dữ liệu cá nhân.
+- **Không cài lên máy không thuộc quyền quản lý của bạn.**
+- **Chỉ thu thập siêu dữ liệu** (tên ứng dụng, tên miền cấp hai, thời lượng, dấu thời gian). Không thu URL đầy đủ, tiêu đề cửa sổ, nội dung gõ phím hay ảnh chụp màn hình.
+- **Trẻ được xem** dữ liệu về chính mình và nhật ký thay đổi quy định (màn hình "Hôm nay em đã dùng gì").
+- Phụ huynh nên **nói chuyện với con** về việc dùng OGK trước khi cài. Đồ án này phục vụ học tập; người dùng tự chịu trách nhiệm về việc sử dụng phù hợp pháp luật nơi mình sống.
