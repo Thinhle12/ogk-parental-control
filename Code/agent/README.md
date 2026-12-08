@@ -126,3 +126,16 @@ Test thủ công trên máy thật/máy ảo (CV20): xem `docs/testing/cv20-test
 - Cửa sổ khóa không tự phủ lên màn hình mới cắm vào trong lúc đang khóa.
 - Log đọc được bởi người dùng cục bộ (không chứa token).
 - Cần kiểm tra thủ công (chưa có test tự động): helper khởi chạy trong phiên của trẻ từ SYSTEM, sự kiện đổi phiên (Win+L, đăng xuất, chuyển user), SCM tự khởi động lại dịch vụ khi lỗi, Ctrl+Alt+Del không bị chặn, cửa sổ cảnh báo không cướp focus.
+
+## 8. Chặn ứng dụng (SP4)
+
+Agent quét mọi tiến trình của tài khoản trẻ mỗi giây và tắt tiến trình khớp một luật `block` trong `app_rules` của policy (cả cây tiến trình con).
+
+- **Chế độ danh sách chặn:** tiến trình không khớp luật nào thì được chạy.
+- **Khớp theo mã băm:** luật có `sha256` so với SHA-256 của tệp thực thi, nên đổi tên `notepad.exe` thành `game.exe` vẫn bị nhận ra. Luật chỉ có tên so không phân biệt hoa thường. Luật mã băm thắng luật chỉ có tên. `block` thắng `allow` khi cùng mã băm. Mã băm đổi theo phiên bản ứng dụng, nên luật chỉ khớp đúng phiên bản đó.
+- **Lấy mã băm:** `ogk-agent hash <đường-dẫn>` in `sha256:` và `name:`.
+- **Không bao giờ đụng vào:** tiến trình của tài khoản khác (kể cả SYSTEM), và 19 tiến trình hệ thống như `explorer.exe`, `svchost.exe`, `ogk-agent.exe` (luật nhắm vào chúng bị bỏ qua, log WARNING).
+- **Tệp lớn hơn 256 MB** không được băm (chỉ khớp theo tên). Luật mã băm chờ tối đa 5 giây để có mã băm, sau đó coi như không khớp.
+- **Khi chặn:** tắt tiến trình, ghi sự kiện `blocked_app` (chỉ tên tệp), gửi tin `blocked` cho tiến trình phụ để hiện cửa sổ giải thích. Mỗi ứng dụng chỉ một sự kiện và một cửa sổ trong 30 giây, nhưng vẫn bị tắt mỗi lần mở.
+- **Quyền riêng tư:** chỉ đọc tên tệp, đường dẫn và mã băm của tệp thực thi. Không đọc tiêu đề cửa sổ hay dòng lệnh.
+- **Giới hạn:** một ứng dụng bị chặn có thể sống tối đa khoảng 1 giây trước khi bị tắt. Không dùng Image File Execution Options hay AppLocker. Chưa có chế độ danh sách cho phép. Phân loại 6 nhóm và DNS proxy thuộc sub-project sau.
