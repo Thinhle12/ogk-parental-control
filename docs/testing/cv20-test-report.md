@@ -22,7 +22,7 @@ Chạy ngày 2026-12-07 trên máy dev (Windows, Python 3.13):
 
 | Bộ test | Lệnh | Kết quả |
 |---|---|---|
-| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **392 passed (49.9 s)** |
+| Agent | `cd Code\agent; .venv\Scripts\python -m pytest -q` | **444 passed (55.1 s)** |
 | Server và shared | `cd Code\server; .venv\Scripts\python -m pytest tests ..\shared\tests -q` | **313 passed, 1 skipped (47.9 s)** |
 
 Bộ Agent có `tests\test_e2e_realtime.py` (6 test, khoảng 10 giây): chạy `uvicorn` thật có TLS trên `127.0.0.1` với chứng chỉ tự ký (SAN `localhost`, `127.0.0.1`), `enroll --cert-sha256` thật, `RealtimeClient` thật. Độ trễ đo được từ lúc gọi `POST /commands` tới lúc store của Agent đổi trạng thái (5 lần chạy liên tiếp): `lock_now` **0,029–0,039 s**, `extend_minutes` **0,035–0,042 s**, lệnh tạo lúc offline tới sau khi kết nối lại **0,025–0,089 s**; ngưỡng yêu cầu là 5 s. Hai test khác chứng minh: sai `--cert-sha256` thì server không nhận yêu cầu nào; đổi sang server khác chứng chỉ trên cùng cổng thì Agent không gửi yêu cầu HTTP hay bắt tay WebSocket nào tới server mới. Test cuối khẳng định file `agent.db` không chứa token gốc.
@@ -75,6 +75,11 @@ otepad.exe` để lấy SHA-256. 2. Phụ huynh tạo policy có luật `block` 
 | KT-20 | Cửa sổ giải thích không chiếm màn hình | 1. Làm KT-19. 2. Bấm "Đã hiểu", rồi mở lại ứng dụng bị chặn và chờ 20 giây. | Cửa sổ nhỏ ở góc dưới bên phải, không toàn màn hình, đóng được bằng nút và tự đóng sau 20 giây. | | |
 | KT-21 | Không đụng tiến trình hệ thống và của tài khoản khác | 1. Tạo luật `block` cho `explorer.exe` và `svchost.exe`. 2. Mở `notepad.exe` bằng tài khoản quản trị rồi chặn `notepad.exe`. | Luật cho `explorer.exe`, `svchost.exe` bị bỏ qua (log WARNING), Explorer vẫn chạy. `notepad.exe` của tài khoản quản trị không bị tắt. | | |
 | KT-22 | Mở liên tục chỉ ghi một sự kiện | Mở ứng dụng bị chặn 5 lần liên tiếp trong 30 giây. | Ứng dụng bị tắt cả 5 lần, nhưng chỉ có 1 sự kiện `blocked_app` và 1 cửa sổ thông báo trong 30 giây. | | |
+| KT-23 | Chặn tên miền và SafeSearch qua `nslookup` | 1. Cài và ghép Agent (Administrator). 2. `nslookup facebook.com 127.0.0.1`, `nslookup www.wikipedia.org 127.0.0.1`, `nslookup www.google.com 127.0.0.1`, `nslookup www.youtube.com 127.0.0.1`, `nslookup www.bing.com 127.0.0.1`. | `facebook.com` trả `0.0.0.0`; `wikipedia.org` trả địa chỉ thật; Google, YouTube, Bing trả CNAME tới `forcesafesearch.google.com`, `restrict.youtube.com`, `strict.bing.com`. | | |
+| KT-24 | Kiểm chứng bằng trình duyệt | Mở `facebook.com`, một trang giáo dục, và tìm kiếm trên Google bằng trình duyệt của tài khoản trẻ. | `facebook.com` không tải được; trang giáo dục mở bình thường; Google bật SafeSearch và người dùng không tắt được. | | |
+| KT-25 | Trẻ đổi DNS thì Agent đặt lại | Bằng tài khoản quản trị, đặt DNS card mạng thành `8.8.8.8` rồi chờ tối đa 40 giây. | DNS tự trở lại `127.0.0.1` (`Get-DnsClientServerAddress`). | | |
+| KT-26 | Mở khi lỗi | Dừng đột ngột `ogk-agent.exe` hoặc chiếm cổng 53 bằng chương trình khác. | Trong vòng 40 giây, DNS của card mạng trở về cấu hình cũ, máy trẻ vẫn lên mạng được; log có ERROR. Proxy chạy lại thì DNS trở về `127.0.0.1`. | | |
+| KT-27 | Gỡ dịch vụ trả DNS về cũ | Chạy `ogk-agent uninstall`; nếu cần chạy `ogk-agent dns-restore`. | DNS các card mạng trở về đúng như trước khi cài (tự động hoặc tĩnh như cũ); mạng bình thường. | | |
 
 ## 5. Ảnh minh họa
 
