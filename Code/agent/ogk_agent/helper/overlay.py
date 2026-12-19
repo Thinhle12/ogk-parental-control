@@ -7,9 +7,12 @@ no keyboard hooks, Ctrl+Alt+Del / Win+L / emergency calls keep working.
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from datetime import datetime
 
 from ogk_agent.core.clock import LOCAL_TZ
+from ogk_agent.ipc.protocol import MAX_REQUEST_MESSAGE, MAX_REQUEST_MINUTES
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +119,25 @@ def today_lines(d: dict) -> list[tuple[str, str]]:
     return lines
 
 
+def format_countdown(mode: str | None, remaining_sec: int | None) -> str:
+    """Big clock on the 'today' screen: HH:MM:SS left, or why there is no clock."""
+    if mode == "locked":
+        return "Máy đang khóa"
+    if remaining_sec is None:
+        return "Không giới hạn"
+    s = max(0, int(remaining_sec))
+    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+def parse_request_minutes(text: str) -> int | None:
+    """Minutes typed by the child: a whole number from 1 to 240, else None."""
+    text = text.strip()
+    if not text.isascii() or not text.isdigit():
+        return None
+    n = int(text)
+    return n if 1 <= n <= MAX_REQUEST_MINUTES else None
+
+
 def monitor_geometry(rect: tuple[int, int, int, int]) -> str:
     """Tk geometry string for a ``(left, top, right, bottom)`` monitor rect."""
     left, top, right, bottom = rect
@@ -157,6 +179,13 @@ class Overlay:
         self._grace_label = None
         self._lock_windows: list = []
         self._topmost_job = None
+        # (kind, minutes, message) -> sent?  Set by the helper; the form is inert without it.
+        self.on_request: Callable[[str, int | None, str], bool] | None = None
+        self._mode: str | None = None
+        self._remaining: int | None = None
+        self._remaining_at = 0.0
+        self._clock_label = None
+        self._clock_job = None
 
     # --- small topmost panels (do not take focus) -----------------------------
 
@@ -200,7 +229,11 @@ class Overlay:
         win = tk.Toplevel(self._root, bg=_PANEL_BG, padx=20, pady=16)
         win.title("Hôm nay em đã dùng gì")
         win.resizable(False, False)
-        tk.Label(win, text="Hôm nay em đã dùng gì", bg=_PANEL_BG, font=(_FONT, 16, "bold")).pack(anchor="w", pady=(0, 10))
+        tk.Label(win, text="Hôm nay em đã dùng gì", bg=_PANEL_BG, font=(_FONT, 16, "bold")).pack(anchor="w", pady=(0, 6))
+        tk.Label(win, text="Thời gian còn lại hôm nay", bg=_PANEL_BG, font=(_FONT, 10)).pack(anchor="w")
+        self._clock_label = tk.Label(win, bg=_PANEL_BG, fg="#1f6feb", font=(_FONT, 26, "bold"))
+        self._clock_label.pack(anchor="w", pady=(0, 8))
+        self._tick_clock()
         for icon, text in today_lines(data):
             row = tk.Frame(win, bg=_PANEL_BG)
             row.pack(anchor="w", pady=3, fill="x")
@@ -217,11 +250,82 @@ class Overlay:
             tk.Label(win, text="Ai đã đổi quy định của em?", bg=_PANEL_BG, font=(_FONT, 12, "bold")).pack(anchor="w", pady=(12, 4))
             for row in data["audit"]:
                 tk.Label(win, text="• " + audit_sentence(row), bg=_PANEL_BG, font=(_FONT, 10), anchor="w", justify="left").pack(anchor="w")
+        self._request_form(win)
         tk.Button(win, text="Đóng", command=self.hide_today, font=(_FONT, 11), padx=16).pack(pady=(14, 0))
         win.protocol("WM_DELETE_WINDOW", self.hide_today)
         self._today = win
 
+    def _request_form(self, win) -> None:
+        """'Em cần gì?': ask the parent for more time, or say that something is blocked by mistake."""
+        import tkinter as tk
+
+        tk.Label(win, text="Em cần gì?", bg=_PANEL_BG, font=(_FONT, 12, "bold")).pack(anchor="w", pady=(14, 4))
+        minutes = tk.StringVar(value="15")
+        note = tk.StringVar()
+        status = tk.StringVar()
+        row = tk.Frame(win, bg=_PANEL_BG)
+        row.pack(anchor="w", fill="x", pady=2)
+        tk.Label(row, text="Em xin thêm (phút):", bg=_PANEL_BG, font=(_FONT, 10)).pack(side="left")
+        tk.Spinbox(row, from_=1, to=MAX_REQUEST_MINUTES, textvariable=minutes, width=5,
+                   font=(_FONT, 10)).pack(side="left", padx=6)
+        tk.Label(win, text="Lời nhắn cho ba mẹ:", bg=_PANEL_BG, font=(_FONT, 10)).pack(anchor="w", pady=(6, 0))
+        entry = tk.Entry(win, textvariable=note, font=(_FONT, 10), width=52)
+        entry.pack(anchor="w", fill="x")
+
+        def send(kind: str) -> None:
+            if self.on_request is None:
+                status.set("Chưa gửi được yêu cầu.")
+                return
+            mins = None
+            if kind == "extend_time":
+                mins = parse_request_minutes(minutes.get())
+                if mins is None:
+                    status.set(f"Em nhập số phút từ 1 đến {MAX_REQUEST_MINUTES} nhé.")
+                    return
+            text = note.get().strip()[:MAX_REQUEST_MESSAGE]
+            if self.on_request(kind, mins, text):
+                note.set("")
+                status.set("Đang gửi cho ba mẹ…")
+            else:
+                status.set("Chưa gửi được yêu cầu. Em thử lại sau nhé.")
+
+        buttons = tk.Frame(win, bg=_PANEL_BG)
+        buttons.pack(anchor="w", pady=(6, 0))
+        tk.Button(buttons, text="Xin thêm giờ", command=lambda: send("extend_time"),
+                  font=(_FONT, 10), padx=10).pack(side="left", padx=(0, 8))
+        tk.Button(buttons, text="Trang này bị chặn nhầm", command=lambda: send("unblock_mistake"),
+                  font=(_FONT, 10), padx=10).pack(side="left")
+        tk.Label(win, textvariable=status, bg=_PANEL_BG, fg="#1f6feb", font=(_FONT, 10),
+                 wraplength=440, justify="left").pack(anchor="w", pady=(4, 0))
+
+    def set_remaining(self, mode: str | None, remaining_sec: int | None) -> None:
+        """Latest state from the service; the open 'today' clock counts down from it."""
+        self._mode, self._remaining, self._remaining_at = mode, remaining_sec, time.monotonic()
+        if self._clock_label is not None:
+            self._show_clock()
+
+    def _show_clock(self) -> None:
+        left = self._remaining
+        if left is not None and self._mode != "locked":
+            left -= int(time.monotonic() - self._remaining_at)
+        try:
+            self._clock_label.config(text=format_countdown(self._mode, left))
+        except Exception:  # noqa: BLE001 - window may already be gone
+            pass
+
+    def _tick_clock(self) -> None:
+        if self._clock_label is None:
+            return
+        self._show_clock()
+        self._clock_job = self._root.after(1000, self._tick_clock)
+
     def hide_today(self) -> None:
+        if self._clock_job is not None:
+            try:
+                self._root.after_cancel(self._clock_job)
+            except Exception:  # noqa: BLE001
+                pass
+        self._clock_job = self._clock_label = None
         if getattr(self, "_today", None) is not None:
             try:
                 self._today.destroy()

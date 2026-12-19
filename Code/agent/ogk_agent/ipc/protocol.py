@@ -15,7 +15,7 @@ MAX_IDLE_SEC = 10**7
 MAX_FG_PROCESS_LEN = 260
 
 SERVICE_TO_HELPER = {"state", "warn", "toast", "shutdown", "blocked", "today"}
-HELPER_TO_SERVICE = {"hello", "report", "ack", "view_today"}
+HELPER_TO_SERVICE = {"hello", "report", "ack", "view_today", "child_request"}
 _ALL_TYPES = SERVICE_TO_HELPER | HELPER_TO_SERVICE
 
 
@@ -33,6 +33,8 @@ def encode(msg_type: str, **fields: Any) -> bytes:
         validate_blocked(fields)
     elif msg_type == "today":
         validate_today(fields)
+    elif msg_type == "child_request":
+        validate_child_request(fields)
     body = json.dumps(
         {"v": VERSION, "type": msg_type, **fields},
         ensure_ascii=False,
@@ -69,6 +71,27 @@ def validate_blocked(msg: dict) -> str:
     if not isinstance(app, str) or not 0 < len(app) <= MAX_FG_PROCESS_LEN:
         raise ProtocolError("invalid app")
     return app
+
+
+MAX_REQUEST_MESSAGE = 300
+MAX_REQUEST_MINUTES = 240  # the server's own cap on a parent's grant
+CHILD_REQUEST_KINDS = ("extend_time", "unblock_mistake")
+
+
+def validate_child_request(msg: dict) -> tuple[str, int | None, str]:
+    """``(kind, minutes, message)`` from a ``child_request`` message; minutes only for extend_time."""
+    kind = msg.get("kind")
+    if kind not in CHILD_REQUEST_KINDS:
+        raise ProtocolError("invalid kind")
+    message = msg.get("message")
+    if not isinstance(message, str) or len(message) > MAX_REQUEST_MESSAGE:
+        raise ProtocolError("invalid message")
+    if kind == "unblock_mistake":
+        return kind, None, message
+    minutes = msg.get("minutes")
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= MAX_REQUEST_MINUTES:
+        raise ProtocolError("invalid minutes")
+    return kind, minutes, message
 
 
 MAX_TODAY_ITEMS = 5

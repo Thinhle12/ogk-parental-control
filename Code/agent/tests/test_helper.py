@@ -624,3 +624,18 @@ def test_helper_requests_today_over_the_pipe():
     ctl, ui, sent = make_controller()
     ctl.request_today()
     assert sent and sent[-1]['type'] == 'view_today'
+
+
+def test_helper_sends_a_child_request_over_the_pipe():
+    ctl, ui, sent = make_controller()
+    assert ctl.send_request("extend_time", 20, "bài tập") is True
+    assert sent[-1]["type"] == "child_request"
+    assert (sent[-1]["kind"], sent[-1]["minutes"], sent[-1]["message"]) == ("extend_time", 20, "bài tập")
+    ctl.send_request("unblock_mistake", None, "trang học bị chặn")
+    assert "minutes" not in sent[-1] and sent[-1]["kind"] == "unblock_mistake"
+
+
+def test_state_feeds_the_countdown_clock():
+    ctl, ui, _ = make_controller()
+    ctl.on_message({"type": "state", "mode": "allowed", "remaining_sec": 600})
+    assert ui.named("set_remaining")[-1] == ("set_remaining", "allowed", 600)

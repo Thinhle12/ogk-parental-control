@@ -32,6 +32,7 @@ from ogk_agent.ipc.protocol import (
     PIPE_NAME,
     ProtocolError,
     decode,
+    validate_child_request,
     validate_report,
 )
 
@@ -121,9 +122,11 @@ class PipeServer:
         name: str = PIPE_NAME,
         expected_session: Callable[[], int | None] | None = None,
         on_view_today: Callable[[], None] | None = None,
+        on_child_request: Callable[[str, int | None, str], None] | None = None,
     ) -> None:
         self._name = name
         self._on_view_today = on_view_today
+        self._on_child_request = on_child_request
         # Current child console session id (None = unknown: no session check).
         self._expected_session = expected_session
         self._allowed = _norm_path(allowed_client_exe) if allowed_client_exe is not None else None
@@ -184,6 +187,10 @@ class PipeServer:
         for t in list(self._threads):
             t.join(_JOIN_TIMEOUT_SEC)
         self._threads = [t for t in self._threads if t.is_alive()]
+
+    def has_client(self) -> bool:
+        with self._send_lock:
+            return self._conn is not None
 
     def send(self, msg: bytes) -> None:
         """Send to the connected client; silently dropped if none or the write fails."""
@@ -418,6 +425,10 @@ class PipeServer:
             elif kind == "view_today":
                 if self._on_view_today is not None:
                     self._on_view_today()  # must return quickly: the provider works on its own thread
+            elif kind == "child_request":
+                request = validate_child_request(msg)
+                if self._on_child_request is not None:
+                    self._on_child_request(*request)  # must return quickly, like view_today
             elif kind == "ack" and msg.get("what") == "lock_shown":
                 with self._state_lock:
                     self._lock_ack_at = now

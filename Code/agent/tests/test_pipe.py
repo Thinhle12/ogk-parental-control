@@ -496,3 +496,20 @@ def test_view_today_calls_hook_and_is_not_a_report(name):
         c.close()
     finally:
         srv.stop()
+
+
+@win_only
+def test_child_request_calls_hook_with_validated_fields(name):
+    calls = []
+    srv = PipeServer(None, name=name, on_child_request=lambda *a: calls.append(a))
+    srv.start()
+    try:
+        c = PipeClient(name=name, verify_server=False)
+        c.connect(timeout_sec=3)
+        c.send(b'{"v":1,"type":"child_request","kind":"bogus","message":"x"}\n')  # ignored, connection survives
+        c.send(encode("child_request", kind="extend_time", minutes=20, message="bài tập"))
+        assert wait_for(lambda: calls == [("extend_time", 20, "bài tập")])
+        assert srv.latest_report() is None
+        c.close()
+    finally:
+        srv.stop()

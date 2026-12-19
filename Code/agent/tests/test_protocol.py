@@ -16,7 +16,7 @@ from ogk_agent.ipc.protocol import (
 def test_constants():
     assert PIPE_NAME == r"\\.\pipe\ogk-agent"
     assert SERVICE_TO_HELPER == {"state", "warn", "toast", "shutdown", "blocked", "today"}
-    assert HELPER_TO_SERVICE == {"hello", "report", "ack", "view_today"}
+    assert HELPER_TO_SERVICE == {"hello", "report", "ack", "view_today", "child_request"}
 
 
 def test_roundtrip():
@@ -148,3 +148,23 @@ def test_today_message_fits_one_pipe_line():
     full = {"ok": True, "total_sec": 86400, "blocked": 9999, "apps": [["a" * 60, 86400]] * 5,
             "domains": [["d" * 60, 9999]] * 5, "audit": [["2026-12-08T03:26:00.123456Z", "parent", "a" * 60]] * 5}
     assert len(encode("today", **full)) < 4096
+
+
+def test_child_request_validation():
+    from ogk_agent.ipc.protocol import validate_child_request
+
+    assert validate_child_request({"kind": "extend_time", "minutes": 30, "message": "m"}) == ("extend_time", 30, "m")
+    assert validate_child_request({"kind": "unblock_mistake", "message": ""}) == ("unblock_mistake", None, "")
+    for bad in (
+        {"kind": "lock", "message": ""},
+        {"kind": "extend_time", "message": ""},
+        {"kind": "extend_time", "minutes": 0, "message": ""},
+        {"kind": "extend_time", "minutes": 241, "message": ""},
+        {"kind": "extend_time", "minutes": True, "message": ""},
+        {"kind": "extend_time", "minutes": 5, "message": "x" * 301},
+        {"kind": "extend_time", "minutes": 5, "message": 7},
+    ):
+        with pytest.raises(ProtocolError):
+            validate_child_request(bad)
+    with pytest.raises(ProtocolError):
+        encode("child_request", kind="extend_time", minutes=0, message="")

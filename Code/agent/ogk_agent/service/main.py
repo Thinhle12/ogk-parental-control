@@ -28,6 +28,8 @@ from ogk_agent.core.appblock import configure_trust
 from ogk_agent.core.usage import EventDraft
 from ogk_agent.service.appblock import AppBlocker
 from ogk_agent.ipc.protocol import encode
+from ogk_agent.service.childrequests import FAILED as CHILD_REQUEST_OFFLINE
+from ogk_agent.service.childrequests import ChildRequests
 from ogk_agent.service.today import TodayProvider
 from ogk_agent.service.dns import DnsService
 from ogk_agent.service.dnsconfig import PowerShellNet
@@ -186,9 +188,14 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
 
     # Outside dev the pipe also requires the client to run in the child's session.
     today: list[TodayProvider] = []  # filled once the API client exists (offline: stays empty)
+    child_req: list[ChildRequests] = []  # same lifetime as ``today``
     pipe = PipeServer(None if dev else paths.HELPER_EXE, expected_session=child_session_id,
                       on_view_today=lambda: today[0].request() if today else threading.Thread(
-                          target=pipe.send, args=(encode("today", ok=False),), daemon=True).start())
+                          target=pipe.send, args=(encode("today", ok=False),), daemon=True).start(),
+                      on_child_request=lambda kind, minutes, message: child_req[0].submit(kind, minutes, message)
+                      if child_req else threading.Thread(
+                          target=pipe.send, args=(encode("toast", text=CHILD_REQUEST_OFFLINE),),
+                          daemon=True).start())
     if not start_pipe(pipe, stop):
         return
     if on_sessions is not None:
@@ -209,6 +216,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         api = ApiClient(http, store)  # shared by both threads (one token refresh at a time)
         syncer = Syncer(api, store, tclock, engine.status)
         today.append(TodayProvider(api.get_json, device.child_id, pipe.send, time.monotonic))
+        child_req.append(ChildRequests(api, device.child_id, store, pipe.send, pipe.has_client))
     wake = threading.Event()
     sync_thread = threading.Thread(
         target=_sync_loop, args=(syncer, stop, wake), name="ogk-sync", daemon=True
@@ -229,6 +237,8 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         )
         dns_thread = threading.Thread(target=dns.run, args=(stop,), name="ogk-dns", daemon=True)
         dns_thread.start()
+    if child_req:
+        threading.Thread(target=child_req[0].run, args=(stop,), name="ogk-requests", daemon=True).start()
     realtime_thread = None
     if api is None:
         log.error("realtime channel not started: %s", syncer.message)

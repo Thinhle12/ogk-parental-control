@@ -25,3 +25,21 @@ def test_audit_sentences_are_plain():
     assert audit_sentence(["2026-12-08T03:26:00Z", "parent", "policy.create"]).startswith("Ba mẹ đã")
     assert "policy.create" not in audit_sentence(["2026-12-08T03:26:00Z", "parent", "policy.create"])
     assert audit_sentence(["2026-12-08T03:26:00Z", "system", "weird.thing"])  # unknown action still readable
+
+
+def test_parse_request_minutes():
+    from ogk_agent.helper.overlay import parse_request_minutes
+
+    assert parse_request_minutes(" 15 ") == 15 and parse_request_minutes("240") == 240
+    for bad in ("", "0", "241", "-5", "1.5", "abc", "١٢", "1e2"):
+        assert parse_request_minutes(bad) is None
+
+
+def test_format_countdown():
+    from ogk_agent.helper.overlay import format_countdown
+
+    assert format_countdown("allowed", 3725) == "01:02:05"
+    assert format_countdown("grace", 0) == "00:00:00"
+    assert format_countdown("allowed", -4) == "00:00:00"
+    assert format_countdown("allowed", None) == "Không giới hạn"
+    assert format_countdown("locked", 100) == "Máy đang khóa"

@@ -127,6 +127,7 @@ class HelperController:
             return
         remaining = _int_or_none(msg.get("remaining_sec"))
         tooltip = format_status(mode, remaining)
+        self._ui.set_remaining(mode, remaining)
         if tooltip != self._tooltip:
             self._tooltip = tooltip
             self._ui.set_tooltip(tooltip)
@@ -172,6 +173,13 @@ class HelperController:
     def request_today(self) -> None:
         """The child asked for 'Hôm nay em đã dùng gì' (tray menu): ask the service for the data."""
         self._send("view_today")
+
+    def send_request(self, kind: str, minutes: int | None, message: str) -> bool:
+        """The child filled in the form on the 'today' screen: the service files it with the parent."""
+        fields = {"kind": kind, "message": message}
+        if minutes is not None:
+            fields["minutes"] = minutes
+        return self._send("child_request", **fields)
 
     def _on_today(self, msg: dict) -> None:
         try:
@@ -226,6 +234,9 @@ class _TkUI:
 
     def set_tooltip(self, text: str) -> None:
         self._tray.set_tooltip(text)
+
+    def set_remaining(self, mode: str | None, remaining_sec: int | None) -> None:
+        self._overlay.set_remaining(mode, remaining_sec)
 
     def notify(self, text: str) -> None:
         self._tray.notify(text)
@@ -478,6 +489,7 @@ def run(argv: list[str] | None = None, *, exit_watchdog_sec: float | None = None
             send = link.send
         ctl = HelperController(ui, send, pid=os.getpid(), session_id=_session_id(),
                                version=__version__)
+        overlay.on_request = ctl.send_request
 
         def pump() -> None:
             try:

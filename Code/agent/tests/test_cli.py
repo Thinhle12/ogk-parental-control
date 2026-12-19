@@ -504,6 +504,9 @@ class FakePipe:
     def send(self, msg):
         self.sent.append(msg)
 
+    def has_client(self):
+        return True
+
     def latest_report(self):
         return None
 

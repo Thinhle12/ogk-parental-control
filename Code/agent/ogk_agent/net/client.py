@@ -285,5 +285,20 @@ class ApiClient:
         except (ValueError, KeyError, TypeError) as e:
             raise NetworkError("malformed events response") from e
 
+    def create_request(self, type_: str, message: str) -> None:
+        """The child asks the parent for something (``extend_time`` / ``unblock_mistake``)."""
+        self._call("POST", "/requests", {"type": type_, "message": message})
+
+    def list_requests(self, child_id: int) -> list[dict]:
+        """The child's own requests, newest first (the device token may read its child's data)."""
+        r = self._call("GET", f"/requests?child_id={int(child_id)}")
+        try:
+            d = r.json()
+        except ValueError as e:
+            raise NetworkError("malformed response") from e
+        if not isinstance(d, list):
+            raise NetworkError("malformed response")
+        return d
+
     def ack(self, command_id: int) -> None:
         self._call("POST", f"/commands/{command_id}/ack")
