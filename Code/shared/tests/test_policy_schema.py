@@ -62,3 +62,16 @@ def test_canonical_json_is_stable_and_compact():
 def test_empty_domain_rejected(bad):
     with pytest.raises(ValidationError):
         DomainRule(domain=bad, action="block", category="game")
+
+
+@pytest.mark.parametrize("pasted", [
+    "https://www.youtube.com/", "HTTP://www.YouTube.com:443/watch?v=1#t", "user@www.youtube.com/x", "www.youtube.com.",
+])
+def test_domain_rule_keeps_only_the_host_of_a_pasted_url(pasted):
+    assert DomainRule(domain=pasted, action="block", category="game").domain == "www.youtube.com"
+
+
+@pytest.mark.parametrize("bad", ["https://", "https:///path", "//"])
+def test_url_without_host_rejected(bad):
+    with pytest.raises(ValidationError):
+        DomainRule(domain=bad, action="block", category="game")

@@ -39,7 +39,9 @@ class DomainRule(BaseModel):
     @field_validator("domain")
     @classmethod
     def _normalize_domain(cls, v: str) -> str:
-        v = v.strip().lower().rstrip(".")
+        # Accept a pasted URL ("https://www.example.com:443/path") and keep only the host.
+        v = v.strip().lower().split("//", 1)[-1]
+        v = re.split(r"[/?#]", v, maxsplit=1)[0].rsplit("@", 1)[-1].split(":", 1)[0].rstrip(".")
         if not v:
             raise ValueError("domain must not be empty")
         return v
