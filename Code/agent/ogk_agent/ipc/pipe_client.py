@@ -12,7 +12,6 @@ import pywintypes
 import win32event
 import win32file
 import win32pipe
-import win32ts
 import winerror
 
 from ogk_agent.ipc._winio import OverlappedPipe
@@ -49,8 +48,9 @@ def server_session_ok(server_session_id: int | None, verify: bool) -> bool:
 
 def _server_session_id(handle) -> int | None:
     try:
-        pid = win32pipe.GetNamedPipeServerProcessId(handle)
-        return win32ts.ProcessIdToSessionId(pid)
+        # Asked of the pipe handle itself: a standard-user helper cannot open the SYSTEM
+        # service process, so ProcessIdToSessionId(server pid) is denied.
+        return win32pipe.GetNamedPipeServerSessionId(handle)
     except pywintypes.error:
         return None
 
