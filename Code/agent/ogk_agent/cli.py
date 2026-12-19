@@ -122,7 +122,7 @@ def _install_service() -> None:
     if getattr(sys, "frozen", False):
         win32serviceutil.InstallService(
             None, SERVICE_NAME, DISPLAY_NAME, startType=win32service.SERVICE_AUTO_START,
-            exeName=f'"{sys.executable}"', description=DESCRIPTION,
+            exeName=sys.executable, description=DESCRIPTION,
         )
     else:
         win32serviceutil.InstallService(
