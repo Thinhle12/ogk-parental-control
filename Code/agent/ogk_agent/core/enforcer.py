@@ -110,7 +110,9 @@ class Enforcer:
 
         if inp.override_until is not None and now < inp.override_until:
             self._grace_end = None
-            return Decision(Mode.ALLOWED, None, None, None, None, False)
+            # Time left before the parent's unlock ends (shown as the child's countdown).
+            left = int((inp.override_until - now).total_seconds())
+            return Decision(Mode.ALLOWED, None, left, None, None, False)
 
         # Earliest lock instant today: quota exhaustion vs next blocked slot.
         today = now.date()

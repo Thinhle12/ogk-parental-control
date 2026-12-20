@@ -16,6 +16,7 @@ class EventType(StrEnum):
 class CommandType(StrEnum):
     lock_now = "lock_now"
     unlock = "unlock"
+    cancel_unlock = "cancel_unlock"
     extend_minutes = "extend_minutes"
     erase_cache = "erase_cache"
 

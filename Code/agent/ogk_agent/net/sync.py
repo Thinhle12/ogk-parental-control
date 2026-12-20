@@ -46,6 +46,11 @@ def apply_command(store: Store, cmd: PendingCommand, local_now: datetime) -> lis
         until = datetime.combine(today + timedelta(days=1), time(0), tzinfo=local_now.tzinfo)
         store.set_override(today, until)
         return [EventDraft(EventType.override_granted, local_now, "unlock")]
+    if cmd.type == "cancel_unlock":
+        # Back to the policy: no unlock override and no remote lock (quota/schedule decide again).
+        store.set_state("remote_lock", "0")
+        store.set_override(today, None)
+        return []
     if cmd.type == "extend_minutes":
         minutes = cmd.payload.get("minutes") if isinstance(cmd.payload, dict) else None
         if not isinstance(minutes, int) or isinstance(minutes, bool) or minutes <= 0:

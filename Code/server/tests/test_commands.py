@@ -42,6 +42,7 @@ def test_extend_minutes_valid_and_audited(parent_client, enrolled_device, db):
 def test_other_types_reject_payload(parent_client, enrolled_device):
     assert post_cmd(parent_client, enrolled_device[0], "lock_now").status_code == 201
     assert post_cmd(parent_client, enrolled_device[0], "unlock").status_code == 201
+    assert post_cmd(parent_client, enrolled_device[0], "cancel_unlock").status_code == 201
     r = post_cmd(parent_client, enrolled_device[0], "lock_now", {"minutes": 5})
     assert r.status_code == 422 and r.json()["error_code"] == "INVALID_PAYLOAD"
 

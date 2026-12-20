@@ -183,7 +183,7 @@ def test_unlock_override_until_midnight():
     assert d.mode == Mode.LOCKED
     until = L(0, d=date(2026, 12, 8))
     d = enf.step(inp(L(21, 0, 1), r, used=600, override_until=until))
-    assert d.mode == Mode.ALLOWED and d.reason is None and d.seconds_to_lock is None
+    assert d.mode == Mode.ALLOWED and d.reason is None and d.seconds_to_lock == 3 * 3600 - 1
     d = enf.step(inp(L(23, 59, 59), r, used=600, override_until=until))
     assert d.mode == Mode.ALLOWED
 
