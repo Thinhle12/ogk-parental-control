@@ -23,6 +23,8 @@ CATEGORY_DOMAINS: dict[str, tuple[str, ...]] = {
         oxfordlearnersdictionaries.com dictionary.cambridge.org merriam-webster.com tracnghiem.net sachgiaokhoa.vn hoc10.vn loigiaihay.net
     """),
     "entertainment": _w("""
+        youtubekids.com nickjr.com cartoonnetwork.com storylineonline.net funbrain.com
+        getepic.com highlightskids.com storynory.com scholastic.com sesamestreet.org
         youtube.com netflix.com spotify.com zingmp3.vn nhaccuatui.com twitch.tv tv360.vn fptplay.vn
         vieon.vn imdb.com soundcloud.com dailymotion.com vimeo.com disneyplus.com max.com
         primevideo.com crunchyroll.com kenh14.vn 9gag.com imgur.com bilibili.com deezer.com

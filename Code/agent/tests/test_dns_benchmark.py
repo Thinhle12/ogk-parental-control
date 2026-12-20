@@ -25,7 +25,7 @@ STREAMING = ("youtube.com netflix.com spotify.com zingmp3.vn twitch.tv fptplay.v
              "crunchyroll.com").split()
 BLOCK_SET = SOCIAL + GAMES + STREAMING
 
-# 14 from the built-in education list, 6 that are in no list at all (must default to allow).
+# Mixed: most are in the built-in lists, some in none at all; all must default to allow.
 EDUCATION = ("wikipedia.org khanacademy.org coursera.org duolingo.com moet.gov.vn hcmus.edu.vn "
              "britannica.com nasa.gov code.org python.org mit.edu scratch.mit.edu quizlet.com "
              "olm.vn phet.colorado.edu ck12.org readworks.org mathplayground.com "

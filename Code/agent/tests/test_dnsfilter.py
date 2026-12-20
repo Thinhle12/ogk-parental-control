@@ -88,25 +88,45 @@ def test_blocks_at_least_95_percent_of_50_test_domains():
     assert hit / 50 >= 0.95
 
 
+def appendix(group):
+    rows = [x for x in (DATA / "appendix_60.csv").read_text(encoding="utf-8").splitlines()
+            if x.strip() and not x.startswith("#")][1:]
+    return [dom for g, dom in (x.split(",") for x in rows) if g == group]
+
+
+def test_appendix_dataset_has_the_60_domains_of_the_assignment():
+    sizes = {g: len(appendix(g)) for g in
+             ("education", "kids_entertainment", "social", "game", "doh", "simulated")}
+    assert sizes == {"education": 20, "kids_entertainment": 10, "social": 8, "game": 7, "doh": 5,
+                     "simulated": 10}
+    every = [d for g in sizes for d in appendix(g)]
+    assert len(set(every)) == 60
+
+
 def test_zero_false_positives_on_20_education_domains():
-    edu = names("dns_education_20.txt")
-    assert len(edu) == 20
-    assert [d for d in edu if decide_domain(d, []) == Decision.block] == []
+    assert [d for d in appendix("education") if decide_domain(d, []) == Decision.block] == []
+
+
+def test_kids_entertainment_is_allowed_by_default_and_belongs_to_the_entertainment_group():
+    kids = appendix("kids_entertainment")
+    assert all(decide_domain(d, []) == Decision.allow for d in kids)
+    assert all(d in cats.CATEGORY_DOMAINS["entertainment"] for d in kids)
+    assert all(decide_domain(d, [], frozenset({"entertainment"})) == Decision.block for d in kids)
 
 
 def test_simulated_neutral_domains_blocked_by_rule_and_not_without_one():
-    sim = names("dns_simulated_10.txt")
-    assert len(sim) == 10 and all(d.endswith(".ogk.invalid") for d in sim)  # neutral, never real content
+    sim = appendix("simulated")
+    assert all(d.endswith(".ogk.invalid") for d in sim)  # neutral, never real content
     assert all(decide_domain(d, []) == Decision.allow for d in sim)
     assert all(decide_domain(d, [r(d)]) == Decision.block for d in sim)
 
 
-def test_appendix_group_sizes_behave_by_default():
-    ent, game = cats.CATEGORY_DOMAINS["entertainment"][:10], cats.CATEGORY_DOMAINS["game"][:7]
-    social, doh = cats.CATEGORY_DOMAINS["social"][:8], list(cats.DOH_DOMAINS[:5])
-    assert [d for d in ent + game if decide_domain(d, []) == Decision.block] == []
-    assert all(decide_domain(d, []) == Decision.block for d in [*social, *doh])
-    assert len(ent) == 10 and len(game) == 7 and len(social) == 8 and len(doh) == 5
+def test_appendix_social_game_and_doh_groups_behave_by_default():
+    assert all(decide_domain(d, []) == Decision.block for d in appendix("social") + appendix("doh"))
+    assert all(decide_domain(d, []) == Decision.allow for d in appendix("game"))  # a parent's choice
+    assert all(decide_domain(d, [], frozenset({"game"})) == Decision.block for d in appendix("game"))
+    allow = [DomainRule(domain=d, action="allow", category="uncategorized") for d in appendix("doh")]
+    assert all(decide_domain(d, allow) == Decision.allow for d in appendix("doh"))  # unless allowed
 
 
 def test_blocked_categories_come_from_the_policy():
