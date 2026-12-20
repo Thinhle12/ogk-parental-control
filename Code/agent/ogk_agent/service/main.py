@@ -228,7 +228,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
     sids, names = resolve_owner(device.windows_user)
     cache = HashCache()
     blocker = AppBlocker(store, PsutilSource(sids, names, cache), cache, pipe, engine.emit,
-                         tclock.now, time.monotonic)
+                         tclock.now, time.monotonic, suspended=lambda: engine.monitoring_suspended)
     appblock_thread = threading.Thread(target=blocker.run, args=(stop,), name="ogk-appblock", daemon=True)
     appblock_thread.start()
     dns_thread = None
@@ -236,6 +236,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         dns = DnsService(
             store, PowerShellNet(), paths.DB_DIR / "dns_saved.json",
             lambda kind, name: engine.emit(EventDraft(EventType(kind), tclock.now(), name)),
+            suspended=lambda: engine.monitoring_suspended,
         )
         dns_thread = threading.Thread(target=dns.run, args=(stop,), name="ogk-dns", daemon=True)
         dns_thread.start()

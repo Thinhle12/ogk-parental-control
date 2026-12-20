@@ -138,7 +138,8 @@ class Syncer:
                 out.policy_updated = self._fetch_policy(policy)
             except NetworkError:
                 fetch_failed = True
-        out.events_sent = self._upload()
+        # No tray icon: nothing but the heartbeat (which carries the status) goes to the server.
+        out.events_sent = 0 if self._status_fn() == "tray_unavailable" else self._upload()
         out.ok = not fetch_failed
 
     def _fetch_policy(self, current: StoredPolicy | None) -> bool:

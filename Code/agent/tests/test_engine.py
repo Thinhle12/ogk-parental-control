@@ -436,3 +436,42 @@ def test_remote_lock_from_store(tmp_path):
     d = env.run(1)
     assert d.mode == Mode.LOCKED and d.reason == LockReason.REMOTE
     assert (EventType.locked, "remote", None) in env.events()
+
+
+def _tray_dead(tmp_path):
+    """Helper never answers: after three failed launches the tray is unavailable."""
+    env = Env(tmp_path, quota=1440, hello=False)
+    env.run(60)
+    assert env.engine.status() == "tray_unavailable" and env.engine.monitoring_suspended
+    return env
+
+
+def test_no_tray_icon_stops_usage_counting_and_events(tmp_path):
+    env = _tray_dead(tmp_path)
+    used, queued = env.used(), len(env.events())
+    env.engine._emit_now(EventType.blocked_app, "game.exe")  # a collector thread still calling in
+    env.run(100)
+    assert env.used() == used  # nothing counted while the child cannot see the icon
+    assert len(env.events()) == queued  # nothing queued either
+    assert env.store.get_app_session() is None
+
+
+def test_monitoring_resumes_when_the_icon_is_back(tmp_path):
+    env = _tray_dead(tmp_path)
+    used = env.used()
+    env.run(250)  # still disabled until the 300 s retry
+    assert env.used() == used
+    env.run(60)  # retry launches the helper again
+    env.link.connect()
+    env.run(10)
+    assert not env.engine.monitoring_suspended
+    assert env.used() >= used + 9
+    env.engine._emit_now(EventType.blocked_app, "game.exe")
+    assert (EventType.blocked_app, "game.exe", None) in env.events()
+
+
+def test_other_not_enforcing_reasons_keep_monitoring(tmp_path):
+    env = Env(tmp_path, policy=False)  # no policy yet, but the icon is shown
+    env.run(5)
+    assert env.engine.status() == "not_enforcing" and not env.engine.monitoring_suspended
+    assert env.used() == 5

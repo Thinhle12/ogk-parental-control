@@ -402,3 +402,17 @@ def test_cancel_unlock_returns_to_the_policy(store, tclock):
     store.set_state("remote_lock", "1")
     apply_command(store, PendingCommand(3, "cancel_unlock", {}), now)
     assert store.get_state("remote_lock") == "0"
+
+
+def test_no_tray_icon_uploads_no_events_but_the_heartbeat_reports_it(server, store, parent, enrolled, tclock, api):
+    status = ["tray_unavailable"]
+    s = Syncer(api, store, tclock, lambda: status[0])
+    store.enqueue(_draft("quota", tclock), enrolled.device_id, None)
+    seen = []
+    real = api.heartbeat
+    api.heartbeat = lambda v, u, st: (seen.append(st), real(v, u, st))[1]
+    out = s.run_once()
+    assert out.ok and out.events_sent == 0 and len(store.peek_events()) == 1  # kept, not sent
+    assert seen == ["tray_unavailable"]  # the parent still learns why monitoring stopped
+    status[0] = "ok"
+    assert s.run_once().events_sent == 1 and store.peek_events() == []

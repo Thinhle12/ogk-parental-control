@@ -158,7 +158,7 @@ class AgentEngine:
         # Count usage (by monotonic dt) before deciding.
         locked_mode = self._last is not None and self._last.mode == Mode.LOCKED
         idle = report[0] if fresh else None
-        counting = counts(not info.locked, locked_mode, idle, report_age)
+        counting = counts(not info.locked, locked_mode, idle, report_age) and not self.monitoring_suspended
         if counting and dt > 0:
             self._add_used(now_local, dt)
         fg = report[1] if fresh else None
@@ -223,6 +223,12 @@ class AgentEngine:
         self._close_app()
         self._store.save_anchor(self._tclock.anchor())
         self._link.send(encode("shutdown"))
+
+    @property
+    def monitoring_suspended(self) -> bool:
+        """No tray icon (the helper keeps failing to start): the agent must not watch the child in
+        secret, so usage, events, app blocking and DNS filtering all stop until the icon is back."""
+        return not self._health.tray_ok(self._clock.monotonic())
 
     def status(self) -> str:
         if not self._health.tray_ok(self._clock.monotonic()):
@@ -326,6 +332,8 @@ class AgentEngine:
         self._emit(draft)
 
     def _emit(self, draft: EventDraft) -> None:
+        if self.monitoring_suspended:
+            return
         device = self._store.get_device()
         if device is None:
             log.info("not enrolled: dropping %s event", draft.type.value)

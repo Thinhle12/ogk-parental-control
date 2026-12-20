@@ -123,3 +123,13 @@ def test_proxy_is_rebuilt_when_it_stops_answering(tmp_path):
     assert str(r.rr[0].rdata) == "127.0.0.1"
     stop.set()
     t.join(5)
+
+
+def test_suspended_dns_has_no_filter_config_so_queries_are_forwarded_unreported(tmp_path):
+    svc, *_ = make(tmp_path, policy=StoredPolicy(1, 1, rules_json([]), "sig"))
+    assert svc.config() is not None
+    off = [True]
+    svc._suspended = lambda: off[0]
+    assert svc.config() is None  # DnsProxy forwards without blocking, SafeSearch or events
+    off[0] = False
+    assert svc.config() is not None

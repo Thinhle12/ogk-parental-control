@@ -215,3 +215,13 @@ def test_hash_failure_is_retried_after_ttl_not_forever(tmp_path):
     e.b.scan_once()
     e.b.drain_hashes()
     assert e.cache.get(str(f)) is not None
+
+
+def test_suspended_blocker_neither_kills_nor_reports():
+    e = Env([rule("game.exe")])
+    e.src.procs = [P(1, "game.exe")]
+    off = [True]
+    e.b._suspended = lambda: off[0]
+    assert e.b.scan_once() == [] and e.killed == [] and e.events == [] and e.link.sent == []
+    off[0] = False  # tray icon back
+    assert e.b.scan_once() == ["game.exe"]

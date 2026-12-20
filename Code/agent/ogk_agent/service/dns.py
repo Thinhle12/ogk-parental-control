@@ -22,7 +22,9 @@ CONFIG_TTL_SEC = 3.0
 
 class DnsService:
     def __init__(self, store: Store, net: Net, state_path: Path, emit: Callable[[str, str], None],
-                 port: int = 53, interval: float = CHECK_SEC) -> None:
+                 port: int = 53, interval: float = CHECK_SEC,
+                 suspended: Callable[[], bool] = lambda: False) -> None:
+        self._suspended = suspended
         self._store = store
         self._interval = interval
         self._want_port = port
@@ -43,6 +45,8 @@ class DnsService:
 
     def config(self) -> DnsConfig | None:
         """Cached for CONFIG_TTL_SEC: the store involves DPAPI and SQLite, too heavy per query."""
+        if self._suspended():
+            return None  # no tray icon: forward every query untouched, report nothing
         now = time.monotonic()
         ts, value = self._cfg_cache
         if now - ts < CONFIG_TTL_SEC:

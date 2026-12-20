@@ -37,7 +37,9 @@ class AppBlocker:
         now: Callable[[], datetime],
         mono: Callable[[], float],
         kill: Callable[[int, float], bool] = kill_tree,
+        suspended: Callable[[], bool] = lambda: False,
     ) -> None:
+        self._suspended = suspended
         self._store = store
         self._source = source
         self._cache = cache
@@ -133,7 +135,7 @@ class AppBlocker:
         return mono - first < HASH_WAIT_SEC
 
     def scan_once(self) -> list[str]:
-        if not self._load_rules():
+        if self._suspended() or not self._load_rules():
             return []
         mono = self._mono()
         procs = self._source.list()
