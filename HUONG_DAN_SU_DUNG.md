@@ -85,7 +85,7 @@ Cùng ở tab **"Chính sách"**:
 ### A6. Điều khiển tức thì (tab "Tổng quan")
 
 - **Khóa ngay** và **Mở khóa:** gửi tới mọi thiết bị đang hoạt động của con, máy khóa hoặc mở trong vài giây.
-- **Hủy mở khóa:** bỏ chế độ mở khóa của hôm nay, máy chạy lại theo hạn mức và giờ đã đặt (nếu đã quá hạn mức, máy báo 60 giây rồi khóa).
+- **Hủy mở khóa:** bỏ chế độ mở khóa và số phút đã cộng thêm của hôm nay, máy chạy lại theo hạn mức và giờ đã đặt (nếu đã quá hạn mức, máy báo 60 giây rồi khóa).
 - **Cộng giờ:** nhập số phút (1 đến 240) rồi bấm.
 - **Yêu cầu của trẻ:** khi con xin thêm giờ hoặc báo chặn nhầm, yêu cầu hiện trong danh sách. Bấm để đồng ý (nhập số phút) hoặc từ chối, kèm lời nhắn cho con.
 

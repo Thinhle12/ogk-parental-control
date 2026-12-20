@@ -235,6 +235,11 @@ class Store:
             k = self._ensure_day(c, local_date)
             c.execute("UPDATE usage_day SET bonus_sec = bonus_sec + ? WHERE local_date=?", (sec, k))
 
+    def clear_bonus(self, local_date: date) -> None:
+        with self._tx() as c:
+            k = self._ensure_day(c, local_date)
+            c.execute("UPDATE usage_day SET bonus_sec=0 WHERE local_date=?", (k,))
+
     def set_override(self, local_date: date, until: datetime | None) -> None:
         with self._tx() as c:
             k = self._ensure_day(c, local_date)

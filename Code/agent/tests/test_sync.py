@@ -393,8 +393,11 @@ def test_process_command_race_with_failing_apply_never_loses_command(store, enro
 def test_cancel_unlock_returns_to_the_policy(store, tclock):
     now = tclock.local_now()
     apply_command(store, PendingCommand(1, "unlock", {}), now)
+    apply_command(store, PendingCommand(5, "extend_minutes", {"minutes": 15}), now)
+    assert store.get_usage(now.date()).bonus_sec == 900
     assert apply_command(store, PendingCommand(2, "cancel_unlock", {}), now) == []
     assert store.get_usage(now.date()).override_until is None
+    assert store.get_usage(now.date()).bonus_sec == 0
     assert store.get_state("remote_lock") == "0"
     store.set_state("remote_lock", "1")
     apply_command(store, PendingCommand(3, "cancel_unlock", {}), now)

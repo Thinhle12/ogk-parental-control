@@ -56,7 +56,7 @@ export async function overviewView(box, childId) {
       h("div", { class: "card" }, h("h2", {}, "Điều khiển nhanh"), h("div", { class: "row" },
         h("button", { class: "bad", type: "button", on: { click: () => command("lock_now") } }, "Khóa ngay"),
         h("button", { type: "button", on: { click: () => command("unlock") } }, "Mở khóa"),
-        h("button", { type: "button", title: "Bỏ chế độ mở khóa: máy chạy lại theo hạn mức và giờ đã đặt", on: { click: () => command("cancel_unlock") } }, "Hủy mở khóa"),
+        h("button", { type: "button", title: "Bỏ chế độ mở khóa và số phút đã cộng hôm nay: máy chạy lại theo hạn mức và giờ đã đặt", on: { click: () => command("cancel_unlock") } }, "Hủy mở khóa"),
         h("label", {}, "Cộng thêm (phút)", minutes),
         h("button", { class: "pri", type: "button", on: { click: () => command("extend_minutes", { minutes: Number(minutes.value) }) } }, "Cộng giờ"))),
       h("div", { class: "card" }, h("h2", {}, `Thời gian sử dụng (${range === "day" ? "hôm nay" : "7 ngày"})`),
