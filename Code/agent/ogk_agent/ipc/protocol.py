@@ -69,7 +69,8 @@ BLOCK_CATEGORIES = ("education", "entertainment", "social", "game", "restricted"
 
 
 def validate_blocked(msg: dict) -> tuple[str, str | None, bool]:
-    """``(app file name, category or None, matched by file hash)`` from a ``blocked`` message."""
+    """``(app file name or site domain, category or None, matched by file hash)`` from a ``blocked``
+    message; ``site: true`` marks a domain the DNS filter blocked instead of an app that was closed."""
     app = msg.get("app")
     if not isinstance(app, str) or not 0 < len(app) <= MAX_FG_PROCESS_LEN:
         raise ProtocolError("invalid app")
@@ -79,6 +80,8 @@ def validate_blocked(msg: dict) -> tuple[str, str | None, bool]:
     by_hash = msg.get("by_hash", False)
     if not isinstance(by_hash, bool):
         raise ProtocolError("invalid by_hash")
+    if not isinstance(msg.get("site", False), bool):
+        raise ProtocolError("invalid site")
     return app, category, by_hash
 
 

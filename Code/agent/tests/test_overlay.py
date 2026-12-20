@@ -55,3 +55,12 @@ def test_blocked_text_gives_the_reason_per_group():
     assert "danh sách chặn" in format_blocked_text("a.exe", None)
     assert "đổi tên" in format_blocked_text("a.exe", "game", by_hash=True)
     assert "đổi tên" not in format_blocked_text("a.exe", "game")
+
+
+def test_blocked_site_notice_says_it_is_not_a_network_error():
+    from ogk_agent.helper.overlay import format_blocked_text
+
+    t = format_blocked_text("facebook.com", "social", site=True)
+    assert "facebook.com" in t and "không phải do lỗi mạng" in t and "mạng xã hội" in t
+    assert "chặn nhầm" in t  # points to the request button
+    assert "ba mẹ" in format_blocked_text("x.org", None, site=True)

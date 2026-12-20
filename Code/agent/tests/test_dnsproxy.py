@@ -269,3 +269,21 @@ def test_blocked_domain_is_never_starved_by_domain_query_cap(env):
         query(proxy.port, f"site{i}.example")
     query(proxy.port, "m.facebook.com")
     assert ("blocked_domain", "facebook.com") in events
+
+
+def test_blocked_site_notifies_the_child_once_per_throttle_window():
+    up = FakeUpstream()
+    seen = []
+    proxy = DnsProxy(lambda: DnsConfig(rules=[], safe_search=True), lambda: [("127.0.0.1", up.port)],
+                     lambda k, s: None, port=0, on_block=lambda d, c: seen.append((d, c)))
+    proxy.start()
+    try:
+        for _ in range(3):
+            query(proxy.port, "m.facebook.com")
+        query(proxy.port, "wikipedia.org")
+        assert seen == [("facebook.com", "social")]
+        proxy._on_block = lambda d, c: 1 / 0  # a failing notice must not break the answer
+        assert [str(x.rdata) for x in query(proxy.port, "discord.com").rr] == ["0.0.0.0"]
+    finally:
+        proxy.stop()
+        up.close()

@@ -23,14 +23,16 @@ CONFIG_TTL_SEC = 3.0
 class DnsService:
     def __init__(self, store: Store, net: Net, state_path: Path, emit: Callable[[str, str], None],
                  port: int = 53, interval: float = CHECK_SEC,
-                 suspended: Callable[[], bool] = lambda: False) -> None:
+                 suspended: Callable[[], bool] = lambda: False,
+                 on_block: Callable[[str, str | None], None] | None = None) -> None:
+        self._on_block = on_block
         self._suspended = suspended
         self._store = store
         self._interval = interval
         self._want_port = port
         self.port = 0
         self._ups: list[tuple[str, int]] = []
-        self._proxy = DnsProxy(self.config, lambda: self._ups, emit, port=port)
+        self._proxy = DnsProxy(self.config, lambda: self._ups, emit, port=port, on_block=on_block)
         self._guard = DnsGuard(net, state_path, self._probe)
         self._running = False
         self._cfg_key = None
@@ -111,7 +113,8 @@ class DnsService:
     def _stop_proxy(self) -> None:
         self._proxy.stop()
         self._running = False
-        self._proxy = DnsProxy(self.config, lambda: self._ups, self._proxy._emit, port=self._want_port)
+        self._proxy = DnsProxy(self.config, lambda: self._ups, self._proxy._emit, port=self._want_port,
+                               on_block=self._on_block)
 
     def run(self, stop: threading.Event) -> None:
         try:

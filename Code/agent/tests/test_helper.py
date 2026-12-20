@@ -647,3 +647,9 @@ def test_state_feeds_the_countdown_clock():
     ctl, ui, _ = make_controller()
     ctl.on_message({"type": "state", "mode": "allowed", "remaining_sec": 600})
     assert ui.named("set_remaining")[-1] == ("set_remaining", "allowed", 600)
+
+
+def test_helper_shows_blocked_site_notice():
+    ctl, ui, _ = make_controller()
+    ctl.on_message({"v": 1, "type": "blocked", "app": "facebook.com", "category": "social", "site": True})
+    assert ui.named("show_blocked") == [("show_blocked", "facebook.com", "social", False, True)]

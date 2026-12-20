@@ -76,7 +76,25 @@ _BLOCK_BY_HASH = "OGK nhận ra tệp này dù em đã đổi tên."
 BLOCK_HINT = "Nếu em nghĩ chặn nhầm, hãy mở «Hôm nay em đã dùng gì» và gửi lời nhắn cho ba mẹ."
 
 
-def format_blocked_text(app: str, category: str | None = None, by_hash: bool = False) -> str:
+_SITE_REASON = {
+    "game": "Đây là trang trò chơi, ba mẹ không cho em chơi trên máy này.",
+    "entertainment": "Đây là trang giải trí, ba mẹ không cho em xem lúc này.",
+    "social": "Đây là mạng xã hội, ba mẹ chưa cho em dùng.",
+    "restricted": "Trang này không phù hợp với lứa tuổi của em.",
+}
+_SITE_REASON_DEFAULT = "Ba mẹ đã đặt trang này vào danh sách chặn."
+
+
+def format_site_blocked_text(domain: str, category: str | None = None) -> str:
+    """Notice for a blocked website: the browser only shows a connection error, so say why."""
+    return "\n".join([f"Trang «{domain}» đã bị chặn, không phải do lỗi mạng.",
+                      _SITE_REASON.get(category, _SITE_REASON_DEFAULT), BLOCK_HINT])
+
+
+def format_blocked_text(app: str, category: str | None = None, by_hash: bool = False,
+                        site: bool = False) -> str:
+    if site:
+        return format_site_blocked_text(app, category)
     """Notice shown when an app is closed: what, why (the rule's group), and what the child can do."""
     lines = [f"Ứng dụng «{app}» đã bị đóng.", _BLOCK_REASON.get(category, _BLOCK_REASON_DEFAULT)]
     if by_hash:
@@ -351,13 +369,14 @@ class Overlay:
                 pass
             self._today = None
 
-    def show_blocked(self, app: str, category: str | None = None, by_hash: bool = False) -> None:
+    def show_blocked(self, app: str, category: str | None = None, by_hash: bool = False,
+                     site: bool = False) -> None:
         """Small closable notice (not full-screen); a new one replaces the open one."""
         import tkinter as tk
 
         self.hide_blocked()
         win = self._panel()
-        tk.Label(win, text=format_blocked_text(app, category, by_hash), bg=_PANEL_BG, font=(_FONT, 12),
+        tk.Label(win, text=format_blocked_text(app, category, by_hash, site), bg=_PANEL_BG, font=(_FONT, 12),
                  padx=20, pady=12, wraplength=380, justify="left").pack()
         tk.Button(win, text="Đã hiểu", command=self.hide_blocked, font=(_FONT, 11),
                   takefocus=False, padx=16).pack(pady=(0, 12))

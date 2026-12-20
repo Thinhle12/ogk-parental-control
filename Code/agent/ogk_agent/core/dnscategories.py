@@ -68,6 +68,13 @@ CATEGORY_DOMAINS: dict[str, tuple[str, ...]] = {
 # Parents relax a single site with a ``domain_rules`` allow; the policy schema is not changed.
 DEFAULT_BLOCKED_CATEGORIES = frozenset({"restricted", "social"})
 
+# Never blocked, whatever the parent's rules or groups say (design principle NT6: safety first):
+# school portals (every ``edu.vn`` host, the ministry, the school-record portal) and the national
+# child-protection hotline 111 / rescue 114 sites.
+ALWAYS_ALLOWED_DOMAINS: frozenset[str] = frozenset(_w("""
+    edu.vn moet.gov.vn vnedu.vn tongdai111.vn 114.vn
+"""))
+
 DOH_DOMAINS: tuple[str, ...] = _w("""
     dns.google dns.google.com cloudflare-dns.com one.one.one.one dns.quad9.net doh.opendns.com
     dns.nextdns.io doh.cleanbrowsing.org dns.adguard.com dns.adguard-dns.com doh.dns.sb

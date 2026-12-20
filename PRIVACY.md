@@ -183,5 +183,7 @@ OGK chỉ dành cho **cha mẹ hoặc người giám hộ hợp pháp** quản l
 - **Không dùng để theo dõi người lớn, vợ chồng, đồng nghiệp hay người khác** khi họ không biết và không đồng ý. Đó có thể vi phạm quy định pháp luật về bảo vệ đời tư và dữ liệu cá nhân.
 - **Không cài lên máy không thuộc quyền quản lý của bạn.**
 - **Chỉ thu thập siêu dữ liệu** (tên ứng dụng, tên miền cấp hai, thời lượng, dấu thời gian). Không thu URL đầy đủ, tiêu đề cửa sổ, nội dung gõ phím hay ảnh chụp màn hình.
+- **Luôn giải thích khi chặn**: khi OGK đóng một ứng dụng hoặc chặn một trang web, màn hình của trẻ hiện thông báo nêu tên, lý do (nhóm nội dung) và rằng do ba mẹ đặt luật, không phải lỗi mạng; kèm hướng dẫn gửi lời nhắn nếu em nghĩ bị chặn nhầm.
+- **An toàn được ưu tiên tuyệt đối**: một danh sách miễn chặn cố định trong mã (mọi tên miền `edu.vn`, `moet.gov.vn`, `vnedu.vn`, `tongdai111.vn` của Tổng đài quốc gia bảo vệ trẻ em 111, `114.vn`) luôn được phép, dù phụ huynh đặt luật hay chặn nhóm nào. OGK không chặn mạng thoại hay cuộc gọi khẩn cấp của hệ điều hành; màn hình hết giờ không móc bàn phím nên Ctrl+Alt+Del vẫn dùng được.
 - **Trẻ được xem** dữ liệu về chính mình và nhật ký thay đổi quy định (màn hình "Hôm nay em đã dùng gì").
 - Phụ huynh nên **nói chuyện với con** về việc dùng OGK trước khi cài. Đồ án này phục vụ học tập; người dùng tự chịu trách nhiệm về việc sử dụng phù hợp pháp luật nơi mình sống.

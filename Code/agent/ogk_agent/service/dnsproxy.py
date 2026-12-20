@@ -16,7 +16,7 @@ from ogk_shared.policy_schema import DomainRule
 from ogk_agent.core.appblock import Throttle
 from ogk_agent.core.domainname import second_level
 from ogk_agent.core.dnscategories import DEFAULT_BLOCKED_CATEGORIES
-from ogk_agent.core.dnsfilter import Decision, decide_domain, normalize, safesearch_target
+from ogk_agent.core.dnsfilter import Decision, category_of, decide_domain, normalize, safesearch_target
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +41,9 @@ Upstreams = Callable[[], list[tuple[str, int]]]
 
 class DnsProxy:
     def __init__(self, get_config: Callable[[], DnsConfig | None], upstreams: Upstreams,
-                 emit: Callable[[str, str], None], port: int = 53, timeout: float = 2.0) -> None:
+                 emit: Callable[[str, str], None], port: int = 53, timeout: float = 2.0,
+                 on_block: Callable[[str, str | None], None] | None = None) -> None:
+        self._on_block = on_block
         self._get_config = get_config
         self._upstreams = upstreams
         self._emit = emit
@@ -180,7 +182,7 @@ class DnsProxy:
         if cfg is None:
             return self._forward(data, req, tcp)
         if decide_domain(name, cfg.rules, cfg.blocked_categories) == Decision.block:
-            self._report(name, "blocked_domain")
+            self._report(name, "blocked_domain", lambda: category_of(name, cfg.rules))
             return self._blocked_reply(req, qtype)
         if qtype in (QTYPE.A, QTYPE.AAAA):
             self._report(name, "domain_query")
@@ -192,7 +194,7 @@ class DnsProxy:
                     return safe
         return self._forward(data, req, tcp)
 
-    def _report(self, name: str, kind: str) -> None:
+    def _report(self, name: str, kind: str, category=None) -> None:
         """One event per second-level domain: ``blocked_domain`` (30 s) or ``domain_query`` (60 s)."""
         subject = second_level(name)
         if subject is None:
@@ -213,6 +215,11 @@ class DnsProxy:
             self._emit(kind, subject)
         except Exception:  # noqa: BLE001
             log.exception("domain event failed")
+        if kind == "blocked_domain" and self._on_block is not None:
+            try:  # same throttle as the event: the child sees one notice per site per 30 s
+                self._on_block(subject, category() if category else None)
+            except Exception:  # noqa: BLE001
+                log.exception("blocked-site notice failed")
 
     @staticmethod
     def _blocked_reply(req: DNSRecord, qtype: int) -> bytes:

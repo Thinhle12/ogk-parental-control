@@ -195,7 +195,10 @@ class HelperController:
         except ProtocolError:
             log.warning("malformed blocked message ignored")
             return
-        self._ui.show_blocked(app, category, by_hash)
+        if msg.get("site") is True:
+            self._ui.show_blocked(app, category, by_hash, True)
+        else:
+            self._ui.show_blocked(app, category, by_hash)
 
     def _on_toast(self, msg: dict) -> None:
         text = msg.get("text")
@@ -226,8 +229,8 @@ class _TkUI:
     def show_warning(self, minutes: int) -> None:
         self._overlay.show_warning(minutes)
 
-    def show_blocked(self, app: str, category: str | None, by_hash: bool) -> None:
-        self._overlay.show_blocked(app, category, by_hash)
+    def show_blocked(self, app: str, category: str | None, by_hash: bool, site: bool = False) -> None:
+        self._overlay.show_blocked(app, category, by_hash, site)
 
     def show_today(self, data: dict) -> None:
         self._overlay.show_today(data)

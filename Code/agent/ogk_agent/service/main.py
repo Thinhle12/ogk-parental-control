@@ -237,6 +237,7 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
             store, PowerShellNet(), paths.DB_DIR / "dns_saved.json",
             lambda kind, name: engine.emit(EventDraft(EventType(kind), tclock.now(), name)),
             suspended=lambda: engine.monitoring_suspended,
+            on_block=lambda domain, category: pipe.send(encode("blocked", app=domain, category=category, site=True)),
         )
         dns_thread = threading.Thread(target=dns.run, args=(stop,), name="ogk-dns", daemon=True)
         dns_thread.start()

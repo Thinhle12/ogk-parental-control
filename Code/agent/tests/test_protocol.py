@@ -168,3 +168,10 @@ def test_child_request_validation():
             validate_child_request(bad)
     with pytest.raises(ProtocolError):
         encode("child_request", kind="extend_time", minutes=0, message="")
+
+
+def test_blocked_site_flag_roundtrip_and_validation():
+    raw = encode("blocked", app="facebook.com", category="social", site=True)
+    assert decode(raw, SERVICE_TO_HELPER)["site"] is True
+    with pytest.raises(ProtocolError):
+        encode("blocked", app="facebook.com", site="yes")

@@ -137,3 +137,22 @@ def test_blocked_categories_come_from_the_policy():
     assert decide_domain("facebook.com", [], frozenset({"game"})) == Decision.allow  # social not selected
     allow = [DomainRule(domain="roblox.com", action="allow", category="game")]
     assert decide_domain("www.roblox.com", allow, frozenset({"game"})) == Decision.allow
+
+
+def test_permanent_exemptions_beat_every_rule_group_and_the_doh_list():
+    exempt = ["hcmus.edu.vn", "www.truonghoc.edu.vn", "moet.gov.vn", "tongdai111.vn", "114.vn", "vnedu.vn"]
+    block_all = frozenset(cats.CATEGORY_DOMAINS)
+    rules = [DomainRule(domain=d, action="block", category="social") for d in exempt]
+    for d in exempt:
+        assert decide_domain(d, rules, block_all) == Decision.allow
+    assert decide_domain("evil-edu.vn", [DomainRule(domain="evil-edu.vn", action="block",
+                                                    category="social")]) == Decision.block  # look-alike
+
+
+def test_category_of_explains_the_block():
+    from ogk_agent.core.dnsfilter import category_of
+
+    assert category_of("m.facebook.com", []) == "social"
+    assert category_of("example.org", [DomainRule(domain="example.org", action="block", category="game")]) == "game"
+    assert category_of("dns.google", []) is None  # DoH list: no child-friendly group
+    assert category_of("unknown.example", []) is None

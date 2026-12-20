@@ -6,6 +6,7 @@ from enum import StrEnum
 from ogk_shared.policy_schema import DomainRule
 
 from ogk_agent.core.dnscategories import (
+    ALWAYS_ALLOWED_DOMAINS,
     CATEGORY_DOMAINS,
     DEFAULT_BLOCKED_CATEGORIES,
     DOH_DOMAINS,
@@ -35,6 +36,8 @@ def decide_domain(name: str, rules: list[DomainRule],
                   blocked_categories: frozenset[str] = DEFAULT_BLOCKED_CATEGORIES) -> Decision:
     name = normalize(name)
     cands = _candidates(name)
+    if any(c in ALWAYS_ALLOWED_DOMAINS for c in cands):
+        return Decision.allow  # permanent exemption: no rule, group or DoH list can override it
     by_domain: dict[str, set[str]] = {}
     for r in rules:
         by_domain.setdefault(r.domain, set()).add(r.action)
@@ -54,6 +57,22 @@ def decide_domain(name: str, rules: list[DomainRule],
         if cat is not None:
             return Decision.block if cat in blocked_categories else Decision.allow
     return Decision.allow
+
+
+def category_of(name: str, rules: list[DomainRule]) -> str | None:
+    """Why ``name`` is blocked, for the child's notice: the parent's rule group, else the built-in
+    group; ``None`` for the DoH list (which has no child-friendly group)."""
+    cands = _candidates(normalize(name))
+    for c in cands:
+        for r in rules:
+            if r.domain == c and r.action == "block":
+                return r.category
+    if any(c in DOH_DOMAINS for c in cands):
+        return None
+    for c in cands:
+        if c in _CATEGORY_OF:
+            return _CATEGORY_OF[c]
+    return None
 
 
 def safesearch_target(name: str) -> str | None:
