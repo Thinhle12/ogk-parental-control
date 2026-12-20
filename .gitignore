@@ -18,3 +18,7 @@ Code/agent/dist/
 
 Code/server/cert.pem
 Code/server/key.pem
+
+# Local-only submission files
+docs/BAO_CAO_PHAN_TICH_THIET_KE.docx
+docs/KICH_BAN_VIDEO_DEMO.md
