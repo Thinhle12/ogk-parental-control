@@ -107,3 +107,13 @@ def test_appendix_group_sizes_behave_by_default():
     assert [d for d in ent + game if decide_domain(d, []) == Decision.block] == []
     assert all(decide_domain(d, []) == Decision.block for d in [*social, *doh])
     assert len(ent) == 10 and len(game) == 7 and len(social) == 8 and len(doh) == 5
+
+
+def test_blocked_categories_come_from_the_policy():
+    from ogk_agent.core.dnsfilter import Decision, decide_domain
+
+    assert decide_domain("roblox.com", []) == Decision.allow  # games are not blocked by default
+    assert decide_domain("roblox.com", [], frozenset({"game"})) == Decision.block
+    assert decide_domain("facebook.com", [], frozenset({"game"})) == Decision.allow  # social not selected
+    allow = [DomainRule(domain="roblox.com", action="allow", category="game")]
+    assert decide_domain("www.roblox.com", allow, frozenset({"game"})) == Decision.allow

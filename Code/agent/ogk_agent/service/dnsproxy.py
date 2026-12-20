@@ -15,6 +15,7 @@ from ogk_shared.policy_schema import DomainRule
 
 from ogk_agent.core.appblock import Throttle
 from ogk_agent.core.domainname import second_level
+from ogk_agent.core.dnscategories import DEFAULT_BLOCKED_CATEGORIES
 from ogk_agent.core.dnsfilter import Decision, decide_domain, normalize, safesearch_target
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ MAX_EVENTS_PER_MIN = 30
 class DnsConfig:
     rules: list[DomainRule]
     safe_search: bool
+    blocked_categories: frozenset[str] = DEFAULT_BLOCKED_CATEGORIES
 
 
 Upstreams = Callable[[], list[tuple[str, int]]]
@@ -177,7 +179,7 @@ class DnsProxy:
         cfg = self._get_config()
         if cfg is None:
             return self._forward(data, req, tcp)
-        if decide_domain(name, cfg.rules) == Decision.block:
+        if decide_domain(name, cfg.rules, cfg.blocked_categories) == Decision.block:
             self._report(name, "blocked_domain")
             return self._blocked_reply(req, qtype)
         if qtype in (QTYPE.A, QTYPE.AAAA):

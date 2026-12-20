@@ -5,7 +5,7 @@ from app.database import get_db
 from app.models import Parent
 from app.schemas.children import ChildCreate, ChildOut, DeviceOut
 from app.security.rbac import client_ip, require_parent
-from app.services import child_service, enrollment_service, retention_service
+from app.services import child_service, enrollment_service, policy_service, retention_service
 
 router = APIRouter(prefix="/children", tags=["children"])
 
@@ -14,7 +14,9 @@ router = APIRouter(prefix="/children", tags=["children"])
 def create_child(
     body: ChildCreate, request: Request, parent: Parent = Depends(require_parent), db: Session = Depends(get_db)
 ):
-    return child_service.create_child(db, parent.id, body.name, body.birth_year, client_ip(request))
+    child = child_service.create_child(db, parent.id, body.name, body.birth_year, client_ip(request))
+    policy_service.ensure_default_policy(db, request.app.state.private_key, parent.id, child.id, client_ip(request))
+    return child
 
 
 @router.get("", response_model=list[ChildOut])

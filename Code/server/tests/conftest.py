@@ -104,10 +104,20 @@ def parent_client_b(make_parent_client):
 
 
 @pytest.fixture
-def child(parent_client):
+def child(parent_client, client):
+    """A child with no policy yet. Creating a child also stores the age-default policy; it is
+    removed here so the many tests that start from "no policy" keep their meaning. The age
+    default itself is covered in test_children.py."""
+    from app.models import AuditLog, Policy
+
     r = parent_client.post("/children", json={"name": "Bin", "birth_year": 2015})
     assert r.status_code == 201
-    return r.json()["id"]
+    child_id = r.json()["id"]
+    with client.app.state.SessionLocal() as session:
+        session.query(Policy).filter_by(child_id=child_id).delete()
+        session.query(AuditLog).filter_by(child_id=child_id, action="policy.update").delete()
+        session.commit()
+    return child_id
 
 
 @pytest.fixture

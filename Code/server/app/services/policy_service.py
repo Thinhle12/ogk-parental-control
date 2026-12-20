@@ -5,7 +5,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ogk_shared.policy_defaults import default_rules_for_age
 from ogk_shared.policy_schema import PolicyRules, canonical_json
+from app import clock
 from app.errors import DomainError
 from app.models import Policy
 from app.security.signing import sign_policy
@@ -15,6 +17,15 @@ from app.services.child_service import get_owned_child
 
 def get_current_policy(db: Session, child_id: int) -> Policy | None:
     return db.scalar(select(Policy).where(Policy.child_id == child_id).order_by(Policy.version.desc()).limit(1))
+
+
+def ensure_default_policy(db: Session, priv: Ed25519PrivateKey, parent_id: int, child_id: int, ip: str | None) -> None:
+    """First policy of a child, by age. Does nothing when the child already has one."""
+    if get_current_policy(db, child_id) is not None:
+        return
+    child = get_owned_child(db, parent_id, child_id)
+    age = clock.utcnow().year - child.birth_year
+    create_policy(db, priv, parent_id, child_id, default_rules_for_age(age), ip)
 
 
 def list_history(db: Session, child_id: int) -> list[Policy]:

@@ -13,7 +13,7 @@ function defaults() {
   return {
     daily_quota: { weekday_minutes: 120, weekend_minutes: 180 },
     weekly_schedule: Array.from({ length: 7 }, () => Array.from({ length: 48 }, (_, s) => s >= 14 && s < 42)),
-    app_rules: [], domain_rules: [], safe_search_enforced: true,
+    app_rules: [], domain_rules: [], safe_search_enforced: true, blocked_categories: ["restricted", "social"],
     offline_fallback: "fail_open", offline_fallback_after_days: 3,
   };
 }
@@ -40,6 +40,9 @@ export async function policyView(box, childId) {
   const wd = h("input", { type: "number", min: "0", max: "1440", value: rules.daily_quota.weekday_minutes });
   const we = h("input", { type: "number", min: "0", max: "1440", value: rules.daily_quota.weekend_minutes });
   const safe = h("input", { type: "checkbox", checked: rules.safe_search_enforced });
+  const blocked = new Set(rules.blocked_categories ?? ["restricted", "social"]);
+  const blockedBox = h("div", { class: "row" }, ["social", "game", "entertainment", "restricted"].map((c) =>
+    h("label", {}, CAT_VI[c], h("input", { type: "checkbox", checked: blocked.has(c), on: { change: (e) => { if (e.target.checked) blocked.add(c); else blocked.delete(c); } } }))));
   const fb = select(["fail_open", "fail_closed"], rules.offline_fallback, { fail_open: "Mở khi mất mạng (fail-open)", fail_closed: "Khóa khi mất mạng (fail-closed)" });
   const fbDays = h("input", { type: "number", min: "1", max: "30", value: rules.offline_fallback_after_days });
 
@@ -94,7 +97,7 @@ export async function policyView(box, childId) {
     const next = {
       daily_quota: { weekday_minutes: quotas[0], weekend_minutes: quotas[1] },
       weekly_schedule: sched, app_rules: appRows, domain_rules: domRows,
-      safe_search_enforced: safe.checked, offline_fallback: fb.value, offline_fallback_after_days: Number(fbDays.value),
+      safe_search_enforced: safe.checked, blocked_categories: [...blocked], offline_fallback: fb.value, offline_fallback_after_days: Number(fbDays.value),
     };
     try {
       const r = await post("/policy", { child_id: Number(childId), rules: next });
@@ -110,6 +113,7 @@ export async function policyView(box, childId) {
     h("div", { class: "card" }, h("h2", {}, "Giờ sử dụng tối đa mỗi ngày"), h("div", { class: "row" },
       h("label", {}, "Ngày thường (phút)", wd), h("label", {}, "Cuối tuần (phút)", we))),
     h("div", { class: "card" }, h("h2", {}, "Khung giờ được dùng"), h("p", { class: "mut" }, "Ô xanh là được dùng máy. Bấm hoặc kéo chuột để đổi. Mỗi ô 30 phút."), grid),
+    h("div", { class: "card" }, h("h2", {}, "Nhóm trang web chặn sẵn"), h("p", { class: "mut" }, "Chặn các tên miền đã biết thuộc nhóm được chọn, không cần thêm luật. Muốn mở lại một trang, thêm luật tên miền \"Cho phép\"."), blockedBox),
     h("div", { class: "card" }, h("h2", {}, "Luật ứng dụng"), appBox),
     h("div", { class: "card" }, h("h2", {}, "Luật tên miền"), domBox),
     h("div", { class: "card" }, h("h2", {}, "Khác"), h("div", { class: "row" },

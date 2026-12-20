@@ -46,6 +46,13 @@ class ParentHelper:
         r = self.client.post("/children", json={"name": "Bin", "birth_year": 2015})
         assert r.status_code == 201
         self.child_id = r.json()["id"]
+        # A new child gets the age-default policy; these tests start from "no policy yet".
+        from app.models import AuditLog, Policy
+
+        with app.state.SessionLocal() as session:
+            session.query(Policy).filter_by(child_id=self.child_id).delete()
+            session.query(AuditLog).filter_by(child_id=self.child_id, action="policy.update").delete()
+            session.commit()
 
     def new_pairing_code(self) -> str:
         r = self.client.post("/enroll/pairing-codes", json={"child_id": self.child_id})

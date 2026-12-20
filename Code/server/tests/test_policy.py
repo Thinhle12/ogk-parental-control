@@ -25,8 +25,15 @@ def post_policy(c, child_id, rules=None):
 
 
 @pytest.fixture
-def child_b(parent_client):
-    return parent_client.post("/children", json={"name": "Bo", "birth_year": 2016}).json()["id"]
+def child_b(parent_client, client):
+    from app.models import AuditLog, Policy
+
+    child_id = parent_client.post("/children", json={"name": "Bo", "birth_year": 2016}).json()["id"]
+    with client.app.state.SessionLocal() as session:  # these tests start from "no policy yet"
+        session.query(Policy).filter_by(child_id=child_id).delete()
+        session.query(AuditLog).filter_by(child_id=child_id, action="policy.update").delete()
+        session.commit()
+    return child_id
 
 
 @pytest.fixture

@@ -52,3 +52,30 @@ def test_list_child_devices(parent_client, enrolled_device, child):
     assert body[0]["name"] == "PC" and body[0]["enrolled_at"].endswith("Z") and body[0]["revoked_at"] is None
     parent_client.post(f"/devices/{device_id}/revoke")
     assert parent_client.get(f"/children/{child}/devices").json()[0]["revoked_at"].endswith("Z")
+
+
+def test_new_child_starts_with_the_age_default_policy(parent_client):
+    import json
+    from datetime import datetime, timezone
+
+    this_year = datetime.now(timezone.utc).year
+    young = parent_client.post("/children", json={"name": "Bin", "birth_year": this_year - 9}).json()["id"]
+    teen = parent_client.post("/children", json={"name": "Bon", "birth_year": this_year - 14}).json()["id"]
+    for child_id, quota, groups in ((young, 60, {"restricted", "social", "game"}), (teen, 120, {"restricted", "social"})):
+        history = parent_client.get(f"/policy/history?child_id={child_id}").json()
+        assert [h["version"] for h in history] == [1]
+        rules = json.loads(history[0]["rules_json"])
+        assert rules["daily_quota"]["weekday_minutes"] == quota and set(rules["blocked_categories"]) == groups
+
+
+def test_pairing_a_new_child_creates_the_default_policy_once(parent_client, client):
+    import json
+
+    code = parent_client.post("/enroll/pairing-codes", json={}).json()["code"]
+    r = client.post("/enroll/claim", json={"code": code, "fingerprint": "fp-new", "device_name": "PC",
+                                           "child_name": "Mai", "birth_year": 2016})
+    assert r.status_code == 201
+    child_id = r.json()["child_id"]
+    history = parent_client.get(f"/policy/history?child_id={child_id}").json()
+    assert [h["version"] for h in history] == [1]
+    assert json.loads(history[0]["rules_json"])["daily_quota"]["weekday_minutes"] == 60

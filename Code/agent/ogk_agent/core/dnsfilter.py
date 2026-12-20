@@ -31,7 +31,8 @@ def _candidates(name: str) -> list[str]:
 _CATEGORY_OF = {d: c for c, ds in CATEGORY_DOMAINS.items() for d in ds}
 
 
-def decide_domain(name: str, rules: list[DomainRule]) -> Decision:
+def decide_domain(name: str, rules: list[DomainRule],
+                  blocked_categories: frozenset[str] = DEFAULT_BLOCKED_CATEGORIES) -> Decision:
     name = normalize(name)
     cands = _candidates(name)
     by_domain: dict[str, set[str]] = {}
@@ -51,7 +52,7 @@ def decide_domain(name: str, rules: list[DomainRule]) -> Decision:
     for c in cands:
         cat = _CATEGORY_OF.get(c)
         if cat is not None:
-            return Decision.block if cat in DEFAULT_BLOCKED_CATEGORIES else Decision.allow
+            return Decision.block if cat in blocked_categories else Decision.allow
     return Decision.allow
 
 

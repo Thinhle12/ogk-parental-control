@@ -57,6 +57,8 @@ class PolicyRules(BaseModel):
     app_rules: list[AppRule]
     domain_rules: list[DomainRule]
     safe_search_enforced: bool = True
+    # Built-in domain groups blocked with no rule; before this field existed: restricted + social.
+    blocked_categories: list[CategoryName] = Field(default_factory=lambda: ["restricted", "social"])
     offline_fallback: Literal["fail_open", "fail_closed"]
     offline_fallback_after_days: int = Field(ge=1, le=30)
 

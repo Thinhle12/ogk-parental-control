@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app import clock
 from app.database import get_db
-from app.models import Parent
+from app.models import Child, Parent
 from app.schemas.enroll import (
     ClaimOut,
     ClaimRequest,
@@ -15,7 +15,7 @@ from app.schemas.enroll import (
 from app.security.rbac import client_ip, require_parent
 from app.security.signing import public_key_b64
 from app.security.tokens import ACCESS_TTL, rotate_refresh_token
-from app.services import enrollment_service
+from app.services import enrollment_service, policy_service
 
 router = APIRouter(prefix="/enroll", tags=["enroll"])
 
@@ -32,6 +32,10 @@ def claim(body: ClaimRequest, request: Request, db: Session = Depends(get_db)):
     device, access, refresh = enrollment_service.claim(
         db, body.code, body.fingerprint, body.device_name, body.child_name, body.birth_year
     )
+    if body.birth_year is not None:  # this pairing created the child: it starts with the age defaults
+        child = db.get(Child, device.child_id)
+        policy_service.ensure_default_policy(
+            db, request.app.state.private_key, child.parent_id, child.id, client_ip(request))
     return ClaimOut(
         device_id=device.id,
         child_id=device.child_id,

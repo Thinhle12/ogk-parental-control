@@ -61,7 +61,7 @@ class DnsService:
         if key != self._cfg_key:
             try:
                 rules = PolicyRules.model_validate_json(policy.rules_json)
-                cfg = DnsConfig(rules.domain_rules, rules.safe_search_enforced)
+                cfg = DnsConfig(rules.domain_rules, rules.safe_search_enforced, frozenset(rules.blocked_categories))
             except ValueError:
                 log.error("stored policy is not valid; DNS filter uses defaults")
                 cfg = DnsConfig([], True)
