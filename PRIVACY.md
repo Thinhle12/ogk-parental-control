@@ -175,6 +175,27 @@ Bộ lọc DNS xử lý truy vấn trên chính máy trẻ. Chỉ **tên miền 
 - Trẻ xem được dữ liệu hoạt động của chính mình và ai đã đổi quy định (nhật ký thay đổi) ngay trên máy.
 - Mọi thay đổi chính sách đều có chữ ký, có số phiên bản và được ghi vào nhật ký thay đổi cùng giá trị cũ và mới.
 
+## Ghép đôi thiết bị và sự đồng ý của cha mẹ (Nghị định 13/2023)
+
+Theo cách đề bài nêu, việc ghép đôi là điểm ghi nhận **sự đồng ý của cha mẹ** đối với việc xử lý dữ liệu của trẻ. Cách OGK làm:
+
+1. Phụ huynh đã đăng nhập tạo mã ghép đôi 8 ký tự cho một hồ sơ trẻ của mình trên Dashboard. Mã dùng một lần, hết hạn sau 10 phút, và chỉ phụ huynh sở hữu hồ sơ mới tạo được.
+2. Người cài đặt trên máy của trẻ chạy lệnh `enroll` với mã đó. Agent gửi mã kèm dấu vân tay thiết bị; Server chỉ lưu bản **băm** của dấu vân tay.
+3. Server trả `device_id` cùng cặp token (truy cập 15 phút, làm mới 30 ngày). Từ lúc này Agent mới thu thập và gửi dữ liệu. Chưa có mã hợp lệ thì Agent không hoạt động.
+4. Server ghi một dòng **nhật ký kiểm toán** `device.enroll`: phụ huynh nào (mã tài khoản), vào lúc nào, cho trẻ nào, tên thiết bị và mã của mã ghép đôi. Dòng này được giữ đến khi xóa hồ sơ trẻ, và trẻ xem được trong "Ai đã đổi quy định của em?". Nhật ký ghép đôi hiện **không lưu địa chỉ IP**.
+5. Phụ huynh rút lại đồng ý bất cứ lúc nào bằng cách gỡ thiết bị (token bị thu hồi, Agent không còn gửi được dữ liệu) hoặc dùng nút "Xóa toàn bộ dữ liệu của con tôi".
+
+Tài liệu này mô tả cơ chế kỹ thuật theo yêu cầu của đề bài; nó không phải ý kiến pháp lý về việc một hình thức đồng ý có đủ điều kiện theo luật hay không.
+
+## Khi máy mất kết nối quá lâu: chọn fail-open hay fail-closed
+
+Agent vẫn áp chính sách đã lưu và vẫn đếm giờ khi mất mạng, sự kiện được xếp hàng và gửi bù (mỗi sự kiện có khóa chống trùng nên không bị đếm hai lần). Nếu **mất liên lạc với Server quá N ngày** (phụ huynh chọn N từ 1 đến 30 trong chính sách), chính sách được coi là hết hạn và áp dụng lựa chọn của nhóm:
+
+- **Fail-open (mặc định của OGK, N = 3 ngày):** Agent ngừng áp luật, máy dùng bình thường. Lý do: trẻ cần máy để học; nhà mất mạng vài ngày hoặc Server tắt không nên biến thành khóa máy một đứa trẻ không có lỗi. Đánh đổi: trẻ có thể cố ý ngắt mạng để thoát giám sát, nên sau N ngày trẻ không còn bị giới hạn. Phụ huynh nhận biết qua cột "lần cuối thấy" của từng thiết bị trên Dashboard.
+- **Fail-closed (phụ huynh chọn trong chính sách):** Agent khóa máy với lý do "ngoại tuyến" cho đến khi kết nối lại. Phù hợp khi an toàn quan trọng hơn sự tiện, đổi lại trẻ bị khóa cả khi lỗi nằm ở mạng nhà hay Server.
+
+Danh sách miễn chặn an toàn (xem mục bên dưới) và việc luôn hiện biểu tượng khay áp dụng trong cả hai chế độ.
+
 ## Phạm vi sử dụng hợp pháp
 
 OGK chỉ dành cho **cha mẹ hoặc người giám hộ hợp pháp** quản lý máy tính của **con chưa thành niên mà mình có trách nhiệm chăm sóc**, trên máy do gia đình sở hữu.
