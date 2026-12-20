@@ -162,6 +162,13 @@ class Agent:
         assert self.thread is not None
 
     def stop_realtime(self) -> None:
+        sync = getattr(self, "_sync_thread", None)
+        if sync is not None:  # a test started the sync loop too: stop it before the clients close
+            self.stop.set()
+            self.wake.set()
+            sync.join(10)
+            assert not sync.is_alive(), "sync thread did not stop"
+            self._sync_thread = None
         if self.thread is not None:
             self.stop.set()
             self.thread.join(10)
@@ -360,3 +367,68 @@ def test_agent_db_file_has_no_plaintext_token(live, parent, agent):
         data = p.read_bytes()
         for s in secrets:
             assert s not in data, f"a plaintext token is in {p.name}"
+
+
+# -- F4: a policy change reaches the agent within 60 s ----------------------------------------------
+
+POLICY_DEADLINE_SEC = 60.0  # spec: a dashboard policy change is in force on the child's machine within 60 s
+
+
+def _start_sync(agent: Agent, sync_sec: float | None = None) -> threading.Thread:
+    """The agent's sync thread as ``service.main`` runs it (real Syncer, real HTTPS to the live server)."""
+    import ogk_agent.service.main as svc
+    from ogk_agent.net.sync import Syncer
+
+    if sync_sec is not None:
+        svc.SYNC_SEC = sync_sec
+    syncer = Syncer(agent.api, agent.store, agent.tclock, lambda: "ok")
+    t = threading.Thread(target=svc._sync_loop, args=(syncer, agent.stop, agent.wake), daemon=True)
+    t.start()
+    agent._sync_thread = t
+    return t
+
+
+def _policy_version(agent: Agent) -> int:
+    p = agent.store.get_policy()
+    return p.version if p else 0
+
+
+def _measure_policy(parent: Parent, agent: Agent, label: str, limit: float) -> float:
+    from server_fixtures import default_rules
+
+    t0 = time.perf_counter()
+    r = parent.http.post("/policy", json={"child_id": parent.child_id,
+                                          "rules": default_rules(daily_quota={"weekday_minutes": 37,
+                                                                              "weekend_minutes": 37}).model_dump(mode="json")})
+    assert r.status_code == 201, r.text
+    want = r.json()["version"]
+    elapsed = _wait_until(lambda: _policy_version(agent) == want, timeout=limit + 5)
+    assert elapsed is not None, f"policy v{want} never reached the agent"
+    total = time.perf_counter() - t0
+    print(f"\n[e2e] {label}: policy v{want} in force on the agent {total:.2f} s after POST /policy "
+          f"(limit {limit:.0f} s)")
+    assert total < limit
+    return total
+
+
+def test_policy_change_reaches_agent_within_60_seconds_with_realtime(live, parent, agent):
+    """Normal case: the WebSocket nudges the sync thread, so the new policy arrives in about a second."""
+    _connect(live, agent)
+    _start_sync(agent)
+    assert _wait_until(lambda: agent.store.get_state("last_successful_sync_at") is not None) is not None
+    _measure_policy(parent, agent, "policy via realtime", POLICY_DEADLINE_SEC)
+    assert agent.store.get_policy().version >= 1
+
+
+def test_policy_change_reaches_agent_within_the_sync_period_without_realtime(live, parent, agent, monkeypatch):
+    """Worst case: no WebSocket, only the periodic sync. The production period must be <= 60 s, and the
+    change must arrive within one period (run here with a short period so the test stays fast)."""
+    import ogk_agent.service.main as svc
+
+    production_period = svc.SYNC_SEC
+    assert production_period <= POLICY_DEADLINE_SEC
+    monkeypatch.setattr(svc, "SYNC_SEC", 3.0)
+    _start_sync(agent)
+    assert _wait_until(lambda: agent.store.get_state("last_successful_sync_at") is not None) is not None
+    _measure_policy(parent, agent, f"policy by polling (period 3 s; production {production_period:.0f} s)",
+                    3.0 + 2.0)
