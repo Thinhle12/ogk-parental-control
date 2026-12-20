@@ -5,8 +5,11 @@ import json
 import logging
 import threading
 from collections.abc import Callable
+from datetime import datetime
 
+from ogk_agent.core.usage import EventDraft
 from ogk_agent.ipc.protocol import ProtocolError, encode
+from ogk_shared.enums import EventType
 from ogk_agent.net.client import ApiError, DeviceRevoked, NetworkError, Unenrolled
 
 log = logging.getLogger(__name__)
@@ -40,8 +43,12 @@ class ChildRequests:
     """Files the child's requests, and tells the child (toast) when the parent has answered."""
 
     def __init__(self, api, child_id: int, store, send: Callable[[bytes], None],
-                 helper_online: Callable[[], bool]) -> None:
+                 helper_online: Callable[[], bool],
+                 emit: Callable[[EventDraft], None] | None = None,
+                 now: Callable[[], datetime] | None = None) -> None:
         self._api = api
+        self._emit = emit
+        self._now = now
         self._child = int(child_id)
         self._store = store
         self._send = send
@@ -62,7 +69,17 @@ class ChildRequests:
                 log.info("child request not sent: %s", e)
                 self._toast(FAILED)
             else:
+                self._record(kind)
                 self._toast(SENT)
+
+    def _record(self, kind: str) -> None:
+        """Activity log entry for a sent request; the subject is the kind, never the child's note."""
+        if self._emit is None or self._now is None:
+            return
+        try:
+            self._emit(EventDraft(EventType.unlock_request, self._now(), kind))
+        except Exception:  # noqa: BLE001 - a log entry must not turn a sent request into a failure
+            log.exception("could not record the unlock_request event")
 
     # --- parent -> child ---------------------------------------------------------
     def poll(self) -> None:

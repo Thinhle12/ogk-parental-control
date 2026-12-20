@@ -78,7 +78,7 @@ Ví dụ: khi trẻ vào `vi.wikipedia.org/wiki/Mèo`, chỉ có `wikipedia.org`
 | `policies.id` | Khóa nội bộ; được `events.policy_id` tham chiếu | Đến khi xóa hồ sơ trẻ | QT |
 | `policies.child_id` | Chính sách của trẻ nào | Đến khi xóa hồ sơ trẻ | PH, QT |
 | `policies.version` | Đánh số phiên bản để Agent biết bản nào mới hơn | Đến khi xóa hồ sơ trẻ | PH, Trẻ, QT |
-| `policies.rules_json` | Nội dung quy tắc: giờ tối đa, lịch, quy tắc ứng dụng và tên miền | Đến khi xóa hồ sơ trẻ | PH, QT, Agent |
+| `policies.rules_json` | Nội dung quy tắc: giờ tối đa, lịch, quy tắc ứng dụng và tên miền, nhóm tên miền chặn sẵn theo độ tuổi | Đến khi xóa hồ sơ trẻ | PH, QT, Agent |
 | `policies.signature` | Chữ ký để Agent từ chối chính sách bị sửa đổi | Đến khi xóa hồ sơ trẻ | QT, Agent |
 | `policies.created_by_parent_id` | Ai tạo phiên bản này (kiểm toán) | Đến khi xóa hồ sơ trẻ | PH, QT |
 | `policies.created_at` | Khi nào tạo phiên bản | Đến khi xóa hồ sơ trẻ | PH, QT |
@@ -95,7 +95,7 @@ Ví dụ: khi trẻ vào `vi.wikipedia.org/wiki/Mèo`, chỉ có `wikipedia.org`
 | `child_requests.child_id` | Yêu cầu của trẻ nào | Đến khi xóa hồ sơ trẻ | PH, Trẻ, QT |
 | `child_requests.device_id` | Gửi từ máy nào | Đến khi xóa hồ sơ trẻ | PH, QT |
 | `child_requests.type` | Loại yêu cầu (xin thêm giờ, báo chặn nhầm) | Đến khi xóa hồ sơ trẻ | PH, Trẻ, QT |
-| `child_requests.message` | Lời nhắn của trẻ cho phụ huynh (mã hóa) | Đến khi xóa hồ sơ trẻ | PH, Trẻ, QT |
+| `child_requests.message` | Lời nhắn của trẻ cho phụ huynh, kèm số phút trẻ xin thêm (mã hóa) | Đến khi xóa hồ sơ trẻ | PH, Trẻ, QT |
 | `child_requests.status` | Đang chờ, đã chấp nhận hay đã từ chối | Đến khi xóa hồ sơ trẻ | PH, Trẻ, QT |
 | `child_requests.created_at` | Khi nào gửi | Đến khi xóa hồ sơ trẻ | PH, Trẻ, QT |
 | `child_requests.resolved_at` | Khi nào phụ huynh trả lời | Đến khi xóa hồ sơ trẻ | PH, Trẻ, QT |
@@ -163,7 +163,7 @@ Tệp cơ sở dữ liệu của Agent nằm trong thư mục dữ liệu chươ
 | `clock_anchor.boot_id` | Nhận biết khởi động lại máy | Đến khi gỡ cài đặt | Agent |
 | `clock_anchor.last_trusted_now` | Giờ tin cậy lớn nhất đã thấy, phát hiện chỉnh lùi đồng hồ | Đến khi gỡ cài đặt | Agent |
 | `agent_state.key` | Tên một trạng thái nội bộ nhỏ | Đến khi gỡ cài đặt | Agent |
-| `agent_state.value` | Giá trị trạng thái đó | Đến khi gỡ cài đặt | Agent |
+| `agent_state.value` | Giá trị trạng thái đó. Các khóa hiện có: `remote_lock` (phụ huynh đang khóa từ xa), `last_status` và `last_successful_sync_at` (cho lệnh `status`), `child_requests_notified` (mã các yêu cầu đã được phụ huynh trả lời và đã báo cho trẻ, để không báo lại; chỉ là số, không có lời nhắn) | Đến khi gỡ cài đặt | Agent |
 
 ## Dữ liệu chỉ nằm trên máy, không gửi đi
 

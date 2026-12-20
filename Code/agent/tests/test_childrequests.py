@@ -31,9 +31,13 @@ class Store:
         self.state[key] = value
 
 
-def make(api, online=True):
+def make(api, online=True, events=None):
+    from datetime import datetime, timezone
+
     sent, store = [], Store()
-    return ChildRequests(api, 4, store, lambda b: sent.append(json.loads(b)), lambda: online), sent, store
+    emit = None if events is None else events.append
+    return ChildRequests(api, 4, store, lambda b: sent.append(json.loads(b)), lambda: online,
+                         emit=emit, now=lambda: datetime(2026, 12, 20, tzinfo=timezone.utc)), sent, store
 
 
 def req(i, status, reply=None):
@@ -108,3 +112,23 @@ def test_poll_failure_is_quiet():
 
 def test_answer_text_truncated():
     assert len(answer_text(req(1, "denied", "x" * 500))) <= cr.MAX_TOAST
+
+
+def test_sent_request_is_logged_as_unlock_request_without_the_note():
+    events = []
+    c, _, _ = make(Api(), events=events)
+    c._file("extend_time", 20, "bí mật của em")
+    c._file("unblock_mistake", None, "")
+    assert [(e.type.value, e.subject) for e in events] == [("unlock_request", "extend_time"),
+                                                          ("unlock_request", "unblock_mistake")]
+
+
+def test_failed_request_is_not_logged_and_a_failing_log_does_not_fail_the_request():
+    events = []
+    c, _, _ = make(Api(error=NetworkError("down")), events=events)
+    c._file("extend_time", 5, "")
+    assert events == []
+    c, sent, _ = make(Api())
+    c._emit = lambda d: (_ for _ in ()).throw(RuntimeError("db"))
+    c._file("extend_time", 5, "")
+    assert sent[0]["text"] == cr.SENT

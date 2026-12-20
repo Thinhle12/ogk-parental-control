@@ -216,7 +216,9 @@ def _run(stop, dev, http_factory, wait_sec, on_sessions) -> None:
         api = ApiClient(http, store)  # shared by both threads (one token refresh at a time)
         syncer = Syncer(api, store, tclock, engine.status)
         today.append(TodayProvider(api.get_json, device.child_id, pipe.send, time.monotonic))
-        child_req.append(ChildRequests(api, device.child_id, store, pipe.send, pipe.has_client))
+        child_req.append(ChildRequests(
+            api, device.child_id, store, pipe.send, pipe.has_client,
+            emit=engine.emit, now=tclock.now))
     wake = threading.Event()
     sync_thread = threading.Thread(
         target=_sync_loop, args=(syncer, stop, wake), name="ogk-sync", daemon=True
