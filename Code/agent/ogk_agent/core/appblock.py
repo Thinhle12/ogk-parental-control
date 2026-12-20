@@ -78,21 +78,27 @@ def effective_rules(rules: list[AppRule]) -> tuple[list[AppRule], list[str]]:
     return kept, dropped
 
 
-def decide(rules: list[AppRule], proc: ProcInfo, hash_expected: bool) -> Verdict:
+def decide_rule(rules: list[AppRule], proc: ProcInfo, hash_expected: bool) -> tuple[Verdict, AppRule | None]:
+    """The verdict and, when it is ``block``, the rule that caused it (shown to the child)."""
     name = proc.name.lower()
     if is_protected(name, proc.exe_path):
-        return Verdict.allow
+        return Verdict.allow, None
     sha_rules = [r for r in rules if r.sha256]
     if proc.sha256 is not None:
         hits = [r for r in sha_rules if r.sha256 == proc.sha256]
         if hits:  # a hash match is the file's identity: it beats any name-only rule
-            return Verdict.block if any(r.action == "block" for r in hits) else Verdict.allow
-    named = [r for r in rules if not r.sha256 and r.process_name.lower() == name]
-    if any(r.action == "block" for r in named):
-        return Verdict.block
+            blocking = next((r for r in hits if r.action == "block"), None)
+            return (Verdict.block, blocking) if blocking else (Verdict.allow, None)
+    blocking = next((r for r in rules if not r.sha256 and r.process_name.lower() == name and r.action == "block"), None)
+    if blocking:
+        return Verdict.block, blocking
     if proc.sha256 is None and hash_expected and sha_rules:
-        return Verdict.pending
-    return Verdict.allow
+        return Verdict.pending, None
+    return Verdict.allow, None
+
+
+def decide(rules: list[AppRule], proc: ProcInfo, hash_expected: bool) -> Verdict:
+    return decide_rule(rules, proc, hash_expected)[0]
 
 
 class Throttle:

@@ -597,7 +597,15 @@ def test_link_sends_nothing_by_itself():
 def test_helper_shows_blocked_notice():
     ctl, ui, _ = make_controller()
     ctl.on_message({"v": 1, "type": "blocked", "app": "game.exe"})
-    assert ui.named("show_blocked") == [("show_blocked", "game.exe")]
+    assert ui.named("show_blocked") == [("show_blocked", "game.exe", None, False)]
+
+
+def test_helper_passes_block_reason_to_the_notice():
+    ctl, ui, _ = make_controller()
+    ctl.on_message({"v": 1, "type": "blocked", "app": "x.exe", "category": "social", "by_hash": True})
+    assert ui.named("show_blocked") == [("show_blocked", "x.exe", "social", True)]
+    ctl.on_message({"v": 1, "type": "blocked", "app": "y.exe", "category": "nonsense"})
+    assert len(ui.named("show_blocked")) == 1
 
 
 @pytest.mark.parametrize("app", [None, "", 5, "x" * 261])

@@ -65,12 +65,21 @@ def decode(line: bytes, allowed: set[str]) -> dict:
     return msg
 
 
-def validate_blocked(msg: dict) -> str:
-    """Return the blocked app's file name from a ``blocked`` message, checking bounds."""
+BLOCK_CATEGORIES = ("education", "entertainment", "social", "game", "restricted", "uncategorized")
+
+
+def validate_blocked(msg: dict) -> tuple[str, str | None, bool]:
+    """``(app file name, category or None, matched by file hash)`` from a ``blocked`` message."""
     app = msg.get("app")
     if not isinstance(app, str) or not 0 < len(app) <= MAX_FG_PROCESS_LEN:
         raise ProtocolError("invalid app")
-    return app
+    category = msg.get("category")
+    if category is not None and category not in BLOCK_CATEGORIES:
+        raise ProtocolError("invalid category")
+    by_hash = msg.get("by_hash", False)
+    if not isinstance(by_hash, bool):
+        raise ProtocolError("invalid by_hash")
+    return app, category, by_hash
 
 
 MAX_REQUEST_MESSAGE = 300

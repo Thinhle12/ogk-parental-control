@@ -82,7 +82,7 @@ def test_renamed_copy_killed_by_hash_and_unrelated_survives(tmp_path):
         assert victim.poll() is not None, "renamed copy was not killed"
         assert bystander.poll() is None and psutil.pid_exists(bystander.pid)
         assert [e.subject for e in events] == ["game.exe"]
-        assert link.sent == [{"v": 1, "type": "blocked", "app": "game.exe"}]
+        assert link.sent == [{"v": 1, "type": "blocked", "app": "game.exe", "category": "game", "by_hash": True}]
     finally:
         stop.set()
         t.join(5)

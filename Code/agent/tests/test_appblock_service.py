@@ -83,7 +83,7 @@ def test_name_rule_kills_and_reports():
     assert e.b.scan_once() == ["game.exe"]
     assert e.killed == [1]
     assert [(ev.type, ev.subject) for ev in e.events] == [(EventType.blocked_app, "game.exe")]
-    assert e.link.sent == [{"v": 1, "type": "blocked", "app": "game.exe"}]
+    assert e.link.sent == [{"v": 1, "type": "blocked", "app": "game.exe", "category": "game", "by_hash": False}]
 
 
 def test_renamed_by_hash_is_killed(tmp_path):

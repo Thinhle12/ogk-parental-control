@@ -11,7 +11,7 @@ from datetime import datetime
 from ogk_shared.enums import EventType
 from ogk_shared.policy_schema import AppRule, PolicyRules
 
-from ogk_agent.core.appblock import ProcInfo, Throttle, Verdict, decide, effective_rules
+from ogk_agent.core.appblock import ProcInfo, Throttle, Verdict, decide_rule, effective_rules
 from ogk_agent.core.usage import EventDraft
 from ogk_agent.ipc.protocol import encode
 from ogk_agent.service.engine import HelperLink
@@ -51,7 +51,7 @@ class AppBlocker:
         self._has_sha = False
         self._event_throttle = Throttle()
         self._notice_throttle = Throttle()
-        self._notices: deque[str] = deque(maxlen=MAX_PENDING_NOTICES)
+        self._notices: deque[tuple[str, str, bool]] = deque(maxlen=MAX_PENDING_NOTICES)  # app, category, by_hash
         self._first_seen: dict[tuple[int, float], float] = {}
         self._hash_q: queue.Queue[str] = queue.Queue()
         self._queued: set[str] = set()
@@ -143,7 +143,8 @@ class AppBlocker:
         for p in procs:
             if self._has_sha and p.sha256 is None:
                 self._want_hash(p)
-            if decide(self._rules, p, self._hash_expected(p, mono) if self._has_sha else False) != Verdict.block:
+            verdict, rule = decide_rule(self._rules, p, self._hash_expected(p, mono) if self._has_sha else False)
+            if verdict != Verdict.block:
                 continue
             if not self._kill(p.pid, p.create_time):
                 continue
@@ -152,7 +153,7 @@ class AppBlocker:
             if self._event_throttle.allow(app, mono):
                 self._emit(EventDraft(EventType.blocked_app, self._now(), app))
             if self._notice_throttle.allow(app, mono):
-                self._notices.append(app)
+                self._notices.append((app, rule.category, bool(rule.sha256)))
         self._flush_notices()
         return killed
 
@@ -160,7 +161,8 @@ class AppBlocker:
         if not self._notices or self._link.hello_received_at is None:
             return  # no helper yet: keep the (at most 5 newest) notices
         while self._notices:
-            self._link.send(encode("blocked", app=self._notices.popleft()))
+            app, category, by_hash = self._notices.popleft()
+            self._link.send(encode("blocked", app=app, category=category, by_hash=by_hash))
 
     def run(self, stop: threading.Event) -> None:
         threading.Thread(target=self._hash_loop, args=(stop,), name="ogk-hash", daemon=True).start()

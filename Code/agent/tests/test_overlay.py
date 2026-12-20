@@ -2,7 +2,7 @@
 
 def test_format_blocked_text():
     from ogk_agent.helper.overlay import format_blocked_text
-    assert "game.exe" in format_blocked_text("game.exe") and "phụ huynh" in format_blocked_text("x")
+    assert "game.exe" in format_blocked_text("game.exe") and "ba mẹ" in format_blocked_text("x")
 
 
 def test_today_lines_are_simple_vietnamese():
@@ -43,3 +43,15 @@ def test_format_countdown():
     assert format_countdown("allowed", -4) == "00:00:00"
     assert format_countdown("allowed", None) == "Không giới hạn"
     assert format_countdown("locked", 100) == "Máy đang khóa"
+
+
+def test_blocked_text_gives_the_reason_per_group():
+    from ogk_agent.helper.overlay import BLOCK_HINT, format_blocked_text
+
+    t = format_blocked_text("roblox.exe", "game")
+    assert "«roblox.exe»" in t and "trò chơi" in t and BLOCK_HINT in t
+    assert "mạng xã hội" in format_blocked_text("a.exe", "social")
+    assert "không phù hợp" in format_blocked_text("a.exe", "restricted")
+    assert "danh sách chặn" in format_blocked_text("a.exe", None)
+    assert "đổi tên" in format_blocked_text("a.exe", "game", by_hash=True)
+    assert "đổi tên" not in format_blocked_text("a.exe", "game")
