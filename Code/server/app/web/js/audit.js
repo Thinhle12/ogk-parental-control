@@ -20,9 +20,9 @@ export async function auditView(box, childId, offset = 0) {
   }
   box.append(h("div", { class: "card" }, h("h2", {}, "Nhật ký thay đổi"),
     h("p", { class: "mut" }, "Ai đã thay đổi gì, lúc nào, từ địa chỉ IP nào, giá trị cũ và mới. Con của bạn cũng có quyền xem nhật ký này."),
-    r.items.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Lúc", "Ai", "Việc", "Đối tượng", "IP", "Cũ", "Mới"].map((t) => h("th", {}, t)))),
+    r.items.length ? h("table", { class: "audit" }, h("thead", {}, h("tr", {}, ["Lúc", "Ai", "Việc", "Đối tượng", "IP", "Cũ", "Mới"].map((t) => h("th", {}, t)))),
       h("tbody", {}, r.items.map((a) => h("tr", {}, h("td", {}, fmtTime(a.created_at)), h("td", {}, `${a.actor_type} ${a.actor_id ?? ""}`), h("td", {}, a.action),
-        h("td", {}, `${a.target_type} ${a.target_id ?? ""}`), h("td", {}, a.ip_address || ""), h("td", {}, short(a.old_value)), h("td", {}, short(a.new_value))))))
+        h("td", {}, `${a.target_type} ${a.target_id ?? ""}`), h("td", {}, a.ip_address || ""), h("td", { class: "json" }, short(a.old_value)), h("td", { class: "json" }, short(a.new_value))))))
       : h("p", { class: "mut" }, "Chưa có bản ghi."),
     h("div", { class: "row" },
       h("button", { type: "button", disabled: offset === 0, on: { click: () => auditView(box, childId, Math.max(0, offset - PAGE)) } }, "Trước"),

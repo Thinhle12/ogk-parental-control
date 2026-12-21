@@ -25,6 +25,7 @@ label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut)
 table{border-collapse:collapse;width:100%}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);font-size:14px;vertical-align:top}
 th{color:var(--mut);font-weight:600}
+.audit td.json{font:12px ui-monospace,Consolas,monospace;overflow-wrap:anywhere;word-break:break-all;min-width:160px;max-width:320px}
 .tabs{display:flex;gap:4px;margin-bottom:16px;flex-wrap:wrap}
 .tabs a{padding:6px 14px;border-radius:6px;text-decoration:none;color:var(--ink);border:1px solid var(--line);background:var(--card)}
 .tabs a.on{background:var(--pri);border-color:var(--pri);color:#fff}
