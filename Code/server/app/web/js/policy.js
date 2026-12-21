@@ -51,13 +51,19 @@ export async function policyView(box, childId) {
   let paint = null;
   const cells = [];
   stopPaint = () => { paint = null; };
-  const grid = h("table", { class: "sched", on: { mouseleave: () => { paint = null; } } },
-    h("thead", {}, h("tr", {}, h("th", {}), Array.from({ length: 24 }, (_, hr) => h("th", { colspan: "2" }, hr % 3 === 0 ? String(hr) : "")))),
+  const hh = (si) => `${String(Math.floor(si / 2)).padStart(2, "0")}:${si % 2 ? "30" : "00"}`;
+  const hover = h("p", { class: "schedhover" }, "Rê chuột vào một ô để xem giờ.");
+  const grid = h("table", { class: "sched", on: { mouseleave: () => { paint = null; hover.textContent = "Rê chuột vào một ô để xem giờ."; } } },
+    h("thead", {}, h("tr", {}, h("th", {}), Array.from({ length: 24 }, (_, hr) => h("th", { colspan: "2", class: "hr" }, String(hr))))),
     h("tbody", {}, DAYS.map((d, di) => h("tr", {}, h("th", {}, d), sched[di].map((on, si) => {
-      const td = h("td", { class: on ? "on" : "", title: `${d} ${String(Math.floor(si / 2)).padStart(2, "0")}:${si % 2 ? "30" : "00"}` });
-      const set = (v) => { sched[di][si] = v; td.className = v ? "on" : ""; };
+      const edge = si % 2 === 0 ? " h" : "";  // each hour starts with a darker line
+      const td = h("td", { class: (on ? "on" : "") + edge, title: `${d} ${hh(si)}–${hh((si + 1) % 48)}` });
+      const set = (v) => { sched[di][si] = v; td.className = (v ? "on" : "") + edge; };
       td.addEventListener("mousedown", (e) => { e.preventDefault(); paint = !sched[di][si]; set(paint); });
-      td.addEventListener("mouseenter", () => { if (paint !== null) set(paint); });
+      td.addEventListener("mouseenter", () => {
+        hover.textContent = `${d}, ${hh(si)}–${hh((si + 1) % 48)}: ${sched[di][si] ? "được dùng máy" : "không được dùng"}`;
+        if (paint !== null) set(paint);
+      });
       cells.push(td);
       return td;
     })))));
@@ -112,7 +118,7 @@ export async function policyView(box, childId) {
   box.append(
     h("div", { class: "card" }, h("h2", {}, "Giờ sử dụng tối đa mỗi ngày"), h("div", { class: "row" },
       h("label", {}, "Ngày thường (phút)", wd), h("label", {}, "Cuối tuần (phút)", we))),
-    h("div", { class: "card" }, h("h2", {}, "Khung giờ được dùng"), h("p", { class: "mut" }, "Ô xanh là được dùng máy. Bấm hoặc kéo chuột để đổi. Mỗi ô 30 phút."), grid),
+    h("div", { class: "card" }, h("h2", {}, "Khung giờ được dùng"), h("p", { class: "mut" }, "Ô xanh là được dùng máy. Bấm hoặc kéo chuột để đổi. Mỗi ô 30 phút, vạch đậm đánh dấu đầu mỗi giờ."), hover, h("div", { class: "schedwrap" }, grid)),
     h("div", { class: "card" }, h("h2", {}, "Nhóm trang web chặn sẵn"), h("p", { class: "mut" }, "Chặn các tên miền đã biết thuộc nhóm được chọn, không cần thêm luật. Muốn mở lại một trang, thêm luật tên miền \"Cho phép\"."), blockedBox),
     h("div", { class: "card" }, h("h2", {}, "Luật ứng dụng"), appBox),
     h("div", { class: "card" }, h("h2", {}, "Luật tên miền"), domBox),

@@ -32,10 +32,15 @@ th{color:var(--mut);font-weight:600}
 .auth label{margin-bottom:10px}
 svg text{font:11px system-ui,sans-serif;fill:var(--mut)}
 .bar{fill:var(--pri)}.bar.sel{fill:#0b4fb3}
-.sched{border-collapse:separate;border-spacing:1px}
-.sched td{width:14px;height:18px;padding:0;border:0;background:#e5e8ee;cursor:pointer;user-select:none}
+.schedwrap{overflow-x:auto;padding-bottom:6px}
+.sched{border-collapse:collapse}
+.sched td{width:22px;min-width:22px;height:30px;padding:0;border:1px solid #fff;background:#e5e8ee;cursor:pointer;user-select:none}
+.sched td.h{border-left:2px solid #7d8799}
+.sched td:hover{outline:2px solid #0b4fb3;outline-offset:-2px}
 .sched td.on{background:var(--ok)}
-.sched th{padding:0 4px;font-size:11px}
+.sched th{padding:0 4px;font-size:12px;font-weight:600;white-space:nowrap;text-align:left}
+.sched th.hr{border-left:2px solid #7d8799;min-width:44px;font-size:12px}
+.schedhover{min-height:22px;margin:6px 0;font-weight:600;color:#0b4fb3}
 .bars{display:flex;flex-direction:column;gap:4px}
 .hbar{display:flex;align-items:center;gap:8px;font-size:14px}
 .hbar .name{width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
