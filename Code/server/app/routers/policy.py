@@ -9,6 +9,7 @@ from app.security.rbac import client_ip, require_device, require_parent, require
 from app.security.signing import public_key_b64
 from app.services import policy_service
 from app.services.enrollment_service import list_devices
+from ogk_shared.dnscategories import CATEGORY_DOMAINS
 
 router = APIRouter(prefix="/policy", tags=["policy"])
 
@@ -25,6 +26,16 @@ def create_policy(
         if device.revoked_at is None:
             hub.notify_policy_changed(device.id, p.version)  # non-blocking; the heartbeat reports it anyway
     return {"policy_id": p.id, "version": p.version}
+
+
+# Groups a parent can switch on in the policy; "education" and "uncategorized" are never blocked by group.
+BLOCKABLE_GROUPS = ("social", "game", "entertainment", "restricted")
+
+
+@router.get("/categories", response_model=dict[str, list[str]])
+def policy_categories(_: Parent = Depends(require_parent)):
+    """The built-in domains of each blockable group, so the parent can see what a checkbox blocks."""
+    return {g: sorted(CATEGORY_DOMAINS[g]) for g in BLOCKABLE_GROUPS}
 
 
 @router.get("/current", response_model=PolicyCurrent)

@@ -108,6 +108,7 @@ Vai trò: **parent** (cookie phiên + CSRF khi ghi), **device** (Bearer token c�
 | `POST /enroll/refresh` | public (refresh token) | Xoay refresh token |
 | `POST /devices/{device_id}/revoke` | parent | Thu hồi thiết bị |
 | `POST /policy` | parent | Tạo phiên bản chính sách mới (đã ký) |
+| `GET /policy/categories` | parent | Danh sách tên miền có sẵn của từng nhóm chặn được (mạng xã hội, trò chơi, giải trí, không phù hợp); dữ liệu nằm ở `ogk_shared.dnscategories`, dùng chung với Agent; Dashboard hiện qua nút "Xem danh sách" |
 | `GET /policy/current` | device | Chính sách hiện hành của trẻ |
 | `GET /policy/history?child_id=` | child-view reader | Lịch sử phiên bản chính sách |
 | `POST /commands` | parent | Tạo lệnh cho thiết bị (`lock_now`, `unlock`, `extend_minutes`, `cancel_unlock`, `erase_cache`) |

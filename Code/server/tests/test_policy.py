@@ -179,3 +179,16 @@ def test_policy_rejects_bad_process_name(parent_client, child, name):
 def test_policy_accepts_plain_process_name_260(parent_client, child):
     rules = make_rules(app_rules=[_app_rule("x" * 260)])
     assert post_policy(parent_client, child, rules).status_code == 201
+
+
+def test_categories_list_the_blockable_groups_for_a_parent(parent_client):
+    r = parent_client.get("/policy/categories")
+    assert r.status_code == 200
+    data = r.json()
+    assert set(data) == {"social", "game", "entertainment", "restricted"}
+    assert "facebook.com" in data["social"] and "roblox.com" in data["game"]
+    assert all(domains == sorted(domains) and domains for domains in data.values())
+
+
+def test_categories_need_a_logged_in_parent(client):
+    assert client.get("/policy/categories").status_code == 401

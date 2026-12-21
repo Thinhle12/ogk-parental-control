@@ -41,8 +41,21 @@ export async function policyView(box, childId) {
   const we = h("input", { type: "number", min: "0", max: "1440", value: rules.daily_quota.weekend_minutes });
   const safe = h("input", { type: "checkbox", checked: rules.safe_search_enforced });
   const blocked = new Set(rules.blocked_categories ?? ["restricted", "social"]);
-  const blockedBox = h("div", { class: "row" }, ["social", "game", "entertainment", "restricted"].map((c) =>
-    h("label", {}, CAT_VI[c], h("input", { type: "checkbox", checked: blocked.has(c), on: { change: (e) => { if (e.target.checked) blocked.add(c); else blocked.delete(c); } } }))));
+  const groupList = h("div", { class: "grouplist" });
+  let groupsCache = null;
+  async function showGroup(c, btn) {
+    if (groupList.dataset.open === c) { clear(groupList); delete groupList.dataset.open; return; }
+    try { groupsCache ??= await get("/policy/categories"); } catch { toast("Không tải được danh sách", true); return; }
+    clear(groupList);
+    groupList.dataset.open = c;
+    const names = groupsCache[c] ?? [];
+    groupList.append(h("p", {}, h("b", {}, `${CAT_VI[c]}: ${names.length} trang`), " (chặn cả tên miền con). Muốn mở lại một trang, thêm luật \"Cho phép\"."),
+      h("p", { class: "domains" }, names.join(", ")));
+  }
+  const blockedBox = h("div", { class: "row groups" }, ["social", "game", "entertainment", "restricted"].map((c) =>
+    h("div", { class: "group" },
+      h("label", {}, CAT_VI[c], h("input", { type: "checkbox", checked: blocked.has(c), on: { change: (e) => { if (e.target.checked) blocked.add(c); else blocked.delete(c); } } })),
+      h("button", { type: "button", class: "linkbtn", on: { click: (e) => showGroup(c, e.target) } }, "Xem danh sách"))));
   const fb = select(["fail_open", "fail_closed"], rules.offline_fallback, { fail_open: "Mở khi mất mạng (fail-open)", fail_closed: "Khóa khi mất mạng (fail-closed)" });
   const fbDays = h("input", { type: "number", min: "1", max: "30", value: rules.offline_fallback_after_days });
 
@@ -119,7 +132,7 @@ export async function policyView(box, childId) {
     h("div", { class: "card" }, h("h2", {}, "Giờ sử dụng tối đa mỗi ngày"), h("div", { class: "row" },
       h("label", {}, "Ngày thường (phút)", wd), h("label", {}, "Cuối tuần (phút)", we))),
     h("div", { class: "card" }, h("h2", {}, "Khung giờ được dùng"), h("p", { class: "mut" }, "Ô xanh là được dùng máy. Bấm hoặc kéo chuột để đổi. Mỗi ô 30 phút, vạch đậm đánh dấu đầu mỗi giờ."), hover, h("div", { class: "schedwrap" }, grid)),
-    h("div", { class: "card" }, h("h2", {}, "Nhóm trang web chặn sẵn"), h("p", { class: "mut" }, "Chặn các tên miền đã biết thuộc nhóm được chọn, không cần thêm luật. Muốn mở lại một trang, thêm luật tên miền \"Cho phép\"."), blockedBox),
+    h("div", { class: "card" }, h("h2", {}, "Nhóm trang web chặn sẵn"), h("p", { class: "mut" }, "Chặn các tên miền đã biết thuộc nhóm được chọn, không cần thêm luật. Muốn mở lại một trang, thêm luật tên miền \"Cho phép\"."), blockedBox, groupList),
     h("div", { class: "card" }, h("h2", {}, "Luật ứng dụng"), appBox),
     h("div", { class: "card" }, h("h2", {}, "Luật tên miền"), domBox),
     h("div", { class: "card" }, h("h2", {}, "Khác"), h("div", { class: "row" },
