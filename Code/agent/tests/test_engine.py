@@ -475,3 +475,23 @@ def test_other_not_enforcing_reasons_keep_monitoring(tmp_path):
     env.run(5)
     assert env.engine.status() == "not_enforcing" and not env.engine.monitoring_suspended
     assert env.used() == 5
+
+
+def test_stale_helper_processes_of_the_same_exe_and_session_are_found():
+    from types import SimpleNamespace as NS
+
+    from ogk_agent.service.session import stale_helper_pids
+
+    exe = r"C:\Program Files\OGK\ogk-helper.exe"
+    procs = [NS(pid=1, info={"exe": exe}), NS(pid=2, info={"exe": exe.upper()}),  # same exe, any case
+             NS(pid=3, info={"exe": exe}),  # other session
+             NS(pid=4, info={"exe": r"C:\Windows\notepad.exe"}), NS(pid=5, info={"exe": None}),
+             NS(pid=6, info={"exe": exe})]  # vanishes while we look
+    sessions = {1: 2, 2: 2, 3: 5, 4: 2, 5: 2}
+
+    def session_of(pid):
+        if pid not in sessions:
+            raise OSError("gone")
+        return sessions[pid]
+
+    assert stale_helper_pids(procs, exe, 2, session_of) == [1, 2]

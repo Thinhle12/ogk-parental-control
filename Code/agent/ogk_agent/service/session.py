@@ -65,6 +65,24 @@ def helper_command(frozen: bool | None = None) -> list[str]:
     return [str(pythonw), "-m", "ogk_agent.helper.main", "--dev"]
 
 
+def stale_helper_pids(procs, helper_exe: str, session_id: int, session_of) -> list[int]:
+    """PIDs of helper processes (same executable) already running in ``session_id``.
+
+    The service launches a helper only when the current one is silent (hung, or its timers
+    stopped, e.g. after the system clock jumped back). Without ending that one first the
+    child would get two tray icons and two helpers talking to the service."""
+    want = helper_exe.casefold()
+    out = []
+    for p in procs:
+        try:
+            exe = p.info.get("exe") or ""
+            if exe.casefold() == want and session_of(p.pid) == session_id:
+                out.append(p.pid)
+        except Exception:  # noqa: BLE001 - a process that vanished or is off limits is not ours
+            continue
+    return out
+
+
 class WtsSessions:
     """``SessionSource`` backed by the WTS API; lock state comes from SCM session-change events."""
 
@@ -106,8 +124,22 @@ class WtsSessions:
             locked = self._locked.get(sid, False)
         return SessionInfo(sid, locked)
 
+    def _end_stale_helpers(self, session_id: int, cmd: list[str]) -> None:
+        if not getattr(sys, "frozen", False):
+            return  # dev runs use python itself; never kill that
+        import psutil
+
+        for pid in stale_helper_pids(psutil.process_iter(["exe"]), cmd[0], session_id,
+                                     win32ts.ProcessIdToSessionId):
+            try:
+                psutil.Process(pid).kill()
+                log.warning("ended stale helper pid %s in session %s before relaunching", pid, session_id)
+            except Exception:  # noqa: BLE001
+                log.exception("could not end stale helper pid %s", pid)
+
     def launch_helper(self, session_id: int) -> None:
         cmd = helper_command()
+        self._end_stale_helpers(session_id, cmd)
         try:
             token = win32ts.WTSQueryUserToken(session_id)
         except win32api.error as e:
