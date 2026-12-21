@@ -68,3 +68,17 @@ def test_exe_name_normalized():
     assert len(ev[1].subject) == 253
     assert tr.tick(True, "C:\\X\\", T, 1)[0].type == EventType.app_stop
     assert tr.current is None
+
+
+def test_own_ogk_windows_are_not_app_statistics():
+    from datetime import datetime, timezone
+
+    from ogk_agent.core.usage import AppTracker
+
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    tr = AppTracker(None)
+    assert [e.subject for e in tr.tick(True, "msedge.exe", t0, 1)] == ["msedge.exe"]
+    out = tr.tick(True, "OGK-Helper.exe", t0, 1)  # the child opened the "today" window
+    assert [(e.type.value, e.subject) for e in out] == [("app_stop", "msedge.exe")]
+    assert tr.tick(True, "ogk-helper.exe", t0, 1) == [] and tr.current is None
+    assert [e.subject for e in tr.tick(True, "msedge.exe", t0, 1)] == ["msedge.exe"]

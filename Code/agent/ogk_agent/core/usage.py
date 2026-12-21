@@ -41,6 +41,11 @@ class AppSession:
     active_sec: float
 
 
+# OGK's own windows (tray, "Hôm nay em đã dùng gì", lock screen) are not something the child chose to
+# use: they never appear in the app statistics. The time still counts toward the daily quota.
+OWN_PROCESSES = frozenset({"ogk-helper.exe", "ogk-agent.exe"})
+
+
 def normalize_process(name: str | None) -> str | None:
     if not name:
         return None
@@ -67,6 +72,8 @@ class AppTracker:
         dt_sec: float,
     ) -> list[EventDraft]:
         name = normalize_process(fg_process) if counting else None
+        if name in OWN_PROCESSES:
+            name = None
         out: list[EventDraft] = []
         if name is None:
             if self.current is not None:
