@@ -127,7 +127,7 @@ Test thủ công trên máy thật/máy ảo (CV20): xem `docs/testing/cv20-test
 - Log đọc được bởi người dùng cục bộ (không chứa token).
 - Cần kiểm tra thủ công (chưa có test tự động): helper khởi chạy trong phiên của trẻ từ SYSTEM, sự kiện đổi phiên (Win+L, đăng xuất, chuyển user), SCM tự khởi động lại dịch vụ khi lỗi, Ctrl+Alt+Del không bị chặn, cửa sổ cảnh báo không cướp focus.
 
-## 8. Chặn ứng dụng (SP4)
+## 9. Chặn ứng dụng (SP4)
 
 Agent quét mọi tiến trình của tài khoản trẻ mỗi giây và tắt tiến trình khớp một luật `block` trong `app_rules` của policy (cả cây tiến trình con).
 
@@ -136,25 +136,27 @@ Agent quét mọi tiến trình của tài khoản trẻ mỗi giây và tắt t
 - **Lấy mã băm:** `ogk-agent hash <đường-dẫn>` in `sha256:` và `name:`.
 - **Không bao giờ đụng vào:** tiến trình của tài khoản khác (kể cả SYSTEM), và 19 tên tiến trình hệ thống như `explorer.exe`, `svchost.exe`, `ogk-agent.exe`, **chỉ khi tệp nằm trong thư mục Windows hoặc thư mục cài Agent** (luật chỉ có tên nhắm vào chúng bị bỏ qua, log WARNING). Bản sao đổi tên thành `explorer.exe` ở thư mục khác vẫn bị luật mã băm chặn. Tiến trình không đọc được đường dẫn thì không bị tắt. Python đang chạy Agent (chế độ phát triển) luôn được bảo vệ. Mã băm lỗi tạm thời được thử lại sau 30 giây.
 - **Tệp lớn hơn 256 MB** không được băm (chỉ khớp theo tên). Luật mã băm chờ tối đa 5 giây để có mã băm, sau đó coi như không khớp.
-- **Khi chặn:** tắt tiến trình, ghi sự kiện `blocked_app` (chỉ tên tệp), gửi tin `blocked` cho tiến trình phụ để hiện cửa sổ giải thích. Mỗi ứng dụng chỉ một sự kiện và một cửa sổ trong 30 giây, nhưng vẫn bị tắt mỗi lần mở.
+- **Khi chặn:** tắt tiến trình, ghi sự kiện `blocked_app` (chỉ tên tệp), gửi tin `blocked` (kèm nhóm của luật và cờ `by_hash`) cho tiến trình phụ để hiện cửa sổ giải thích lý do: trò chơi, mạng xã hội, ... hoặc "ba mẹ đã đặt vào danh sách chặn", và nói rõ OGK nhận ra tệp dù đã đổi tên. Mỗi ứng dụng chỉ một sự kiện và một cửa sổ trong 30 giây, nhưng vẫn bị tắt mỗi lần mở.
 - **Quyền riêng tư:** chỉ đọc tên tệp, đường dẫn và mã băm của tệp thực thi. Không đọc tiêu đề cửa sổ hay dòng lệnh.
 - **Giới hạn:** một ứng dụng bị chặn có thể sống tối đa khoảng 1 giây trước khi bị tắt. Không dùng Image File Execution Options hay AppLocker. Chưa có chế độ danh sách cho phép. Phân loại 6 nhóm và DNS proxy thuộc sub-project sau.
 
-## 9. Lọc website bằng DNS proxy (SP5)
+## 10. Lọc website bằng DNS proxy (SP5)
 
 Khi thiết bị đã ghép và service chạy (không phải `--dev`), Agent mở một DNS proxy tại `127.0.0.1:53` (UDP và TCP) và đặt DNS mọi card mạng về `127.0.0.1` / `::1`. `run-console --dev` không bao giờ đổi DNS.
 
-- **Quyết định một tên miền:** luật `domain_rules` của policy (khớp cả tên miền con; luật cụ thể hơn thắng; `block` thắng khi cùng độ cụ thể), rồi bảng phân loại có sẵn (`core/dnscategories.py`, 242 mục, 6 nhóm), rồi mặc định cho phép. Nhóm bị chặn mặc định là `restricted` (cờ bạc) và `social` (mạng xã hội); `uncategorized` được phép. Nới lỏng một trang bằng luật `allow` trong `domain_rules`.
+- **Quyết định một tên miền:** luật `domain_rules` của policy (khớp cả tên miền con; luật cụ thể hơn thắng; `block` thắng khi cùng độ cụ thể), rồi bảng phân loại có sẵn (`core/dnscategories.py`, 242 mục, 6 nhóm), rồi mặc định cho phép. Nhóm bị chặn do trường `blocked_categories` của policy quyết định (mặc định `restricted` và `social`; chính sách mặc định cho trẻ 6–11 tuổi thêm `game`); `uncategorized` được phép. Danh sách miễn chặn cố định `ALWAYS_ALLOWED_DOMAINS` (`edu.vn`, `moet.gov.vn`, `vnedu.vn`, `tongdai111.vn`, `114.vn`) luôn thắng mọi luật. Khi chặn một tên miền, DNS proxy báo cho helper (tin `blocked` có `site: true`) để hiện thông báo lý do cho trẻ, vì trình duyệt chỉ hiện lỗi kết nối. Nới lỏng một trang bằng luật `allow` trong `domain_rules`.
 - **Tên bị chặn** trả `0.0.0.0` (AAAA trả `::`), không phải NXDOMAIN. Chỉ tên miền bị chặn được ghi thành sự kiện `blocked_domain` (mỗi tên một sự kiện trong 30 giây); tên được phép không bao giờ được ghi.
 - **SafeSearch** (khi `safe_search_enforced`): Google (kể cả `google.com.vn`), Bing, YouTube và DuckDuckGo được trả CNAME tới `forcesafesearch.google.com`, `strict.bing.com`, `restrict.youtube.com`, `safe.duckduckgo.com`.
 - **DNS-over-HTTPS:** tên miền các dịch vụ DoH phổ biến bị chặn. Giới hạn đã biết: VPN do trẻ cài, hoặc trình duyệt dùng thẳng địa chỉ IP của DoH, vẫn vòng qua được.
 - **Mở khi lỗi (fail-open):** mỗi 30 giây Agent gửi một truy vấn thử tới proxy. Proxy không trả lời thì DNS các card mạng được trả về cấu hình trước đó cho đến khi proxy trả lời lại. Cổng 53 bị chiếm thì Agent không đổi DNS và thử lại sau 30 giây. Thiết bị bị thu hồi hoặc dịch vụ dừng/gỡ cũng trả DNS về cũ.
 - **Cấu hình cũ** được lưu ở `%ProgramData%\OGK\db\dns_saved.json`. Lệnh cứu hộ: `ogk-agent dns-restore` (Administrator). Chuyển tiếp dùng DNS cũ của máy, rồi `1.1.1.1`, `8.8.8.8` (máy chủ không trả lời bị bỏ qua 30 giây). Proxy cũng nghe ở `::1`; nếu không mở được cổng IPv6 thì Agent không đổi DNS IPv6. Việc đặt và trả DNS dùng một lần chạy PowerShell cho tất cả card mạng; bản sao lưu `dns_saved.json.bak` phòng khi tệp trạng thái bị xóa. Proxy tự dựng lại nếu ngừng trả lời. Giới hạn đã biết: nếu `domain_rules` cho phép một tên miền cha như `cloudflare.com` thì các tên miền con DoH của nó cũng được phép.
-- **Chỉ tiêu:** bộ 50 tên miền kiểm thử (`tests/data/dns_blocked_50.txt`) bị chặn 100%, 0 dương tính giả trên 20 tên miền giáo dục (`tests/data/dns_education_20.txt`); cả hai là test tự động.
+- **Chỉ tiêu:** bộ 50 tên miền kiểm thử (`tests/data/dns_blocked_50.txt`) bị chặn 100% (cả 150 tên miền con), 0 dương tính giả trên 20 tên miền giáo dục; bộ 60 tên miền của phụ lục đề bài nằm ở `tests/data/appendix_60.csv` (giáo dục 20, giải trí thiếu nhi 10, mạng xã hội 8, trò chơi 7, DoH 5, mô phỏng `.invalid` 10); tất cả là test tự động.
 - **Không làm:** lọc theo nội dung trang, truy cập bằng địa chỉ IP trực tiếp, VPN, tên miền người lớn (không có trong bảng, trong mã hay trong dữ liệu thử).
 
-## 10. Màn hình cho trẻ và sự kiện tên miền (SP7)
+## 11. Màn hình cho trẻ và sự kiện tên miền (SP7)
 
 - Biểu tượng khay hệ thống có mục **"Hôm nay em đã dùng gì"**. Helper gửi `view_today` qua pipe; Service lấy `/reports/summary` và `/audit` bằng mã thiết bị (nhớ 5 phút, mất mạng thì dùng bản gần nhất) và trả `today`. Cửa sổ chỉ hiện chữ thuần, không có đường nào chạy mã từ dữ liệu.
 - DNS proxy ghi `domain_query` (tên được phép) và `blocked_domain` (tên bị chặn) với chủ đề là **tên miền cấp hai** (`vi.wikipedia.org` thành `wikipedia.org`). Mỗi tên một sự kiện mỗi 60 giây (`domain_query`) hoặc 30 giây (`blocked_domain`); toàn bộ tối đa 30 sự kiện mỗi phút. Không bao giờ ghi URL.
+- **Biểu mẫu của trẻ:** cửa sổ "Hôm nay em đã dùng gì" có đồng hồ đếm ngược, form "Xin thêm giờ" (số phút và lời nhắn) và nút "Con nghĩ trang này bị chặn nhầm". Yêu cầu gửi qua `POST /requests`, ghi thêm sự kiện `unlock_request` (chỉ ghi loại yêu cầu, không ghi lời nhắn); khi phụ huynh trả lời, helper hiện thông báo trong khoảng 30 giây. Lệnh `cancel_unlock` của phụ huynh bỏ chế độ mở khóa và số phút đã cộng.
+- **Không có biểu tượng thì không giám sát:** nếu helper không khởi động được (3 lần trong 120 giây), trạng thái là `tray_unavailable` và `AgentEngine.monitoring_suspended` bật: dừng đếm giờ và ghi sự kiện, dừng chặn ứng dụng, DNS chỉ chuyển tiếp, không gửi sự kiện (nhịp tim vẫn gửi và mang trạng thái); tự chạy lại khi helper trở lại.
 - `PRIVACY.md` ở gốc kho mã liệt kê từng trường dữ liệu; test `test_privacy_doc.py` bắt buộc mọi cột của Server và Agent phải có trong đó.

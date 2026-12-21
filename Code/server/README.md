@@ -110,7 +110,7 @@ Vai trò: **parent** (cookie phiên + CSRF khi ghi), **device** (Bearer token c�
 | `POST /policy` | parent | Tạo phiên bản chính sách mới (đã ký) |
 | `GET /policy/current` | device | Chính sách hiện hành của trẻ |
 | `GET /policy/history?child_id=` | child-view reader | Lịch sử phiên bản chính sách |
-| `POST /commands` | parent | Tạo lệnh cho thiết bị (`lock_now`, `unlock`, `extend_minutes`) |
+| `POST /commands` | parent | Tạo lệnh cho thiết bị (`lock_now`, `unlock`, `extend_minutes`, `cancel_unlock`, `erase_cache`) |
 | `POST /commands/{command_id}/ack` | device | Xác nhận đã thực hiện lệnh |
 | `POST /heartbeat` | device | Nhịp tim; trả lệnh đang chờ và cờ đổi chính sách |
 | `GET /ws/device` (WebSocket) | device | Kênh đẩy lệnh và báo đổi chính sách theo thời gian thực; agent ack qua socket |
@@ -127,13 +127,15 @@ Vai trò: **parent** (cookie phiên + CSRF khi ghi), **device** (Bearer token c�
 
 1. **Đăng ký & quản lý trẻ:** thêm `POST /auth/register`, `POST /children`, `GET /children`, `POST /devices/{id}/revoke`.
 2. **Mã ghép:** `POST /enroll/pairing-codes` (parent). Tạo kèm `child_id` thì claim gắn vào trẻ đó; không thì `claim` bắt buộc `child_name` + `birth_year` để tạo trẻ mới.
-3. **Vai trò `child-view` = thiết bị đã ghép của trẻ** (Tray UI gọi bằng Bearer token của device), chỉ đọc report/audit/policy history của chính trẻ đó. `admin` chỉ có trong enum `Role`, chưa có endpoint.
+3. **Vai trò `child-view` = thiết bị đã ghép của trẻ** (Tray UI gọi bằng Bearer token của device), chỉ đọc report/audit/policy history của chính trẻ đó. `admin` có endpoint riêng (xem bảng "Vai trò và quyền (F5)" bên dưới).
 4. **`audit_logs` có thêm cột `child_id` (nullable)** để lọc nhật ký theo trẻ và kiểm tra sở hữu bằng một truy vấn.
 5. **Service ném `DomainError`, không ném `HTTPException`** (service không import FastAPI); handler trong `main.py` giữ đúng format body.
 6. **Rate limit đăng nhập:** 20 lần / 15 phút / IP -> 429 `RATE_LIMITED`.
 7. **Duyệt `extend_time`:** body resolve có `minutes` (1-240, mặc định 15) -> payload lệnh `{"minutes": N}`.
 8. **`range=day`** = 1 bucket (hôm nay theo `report_tz`); **`range=week`** = 7 bucket ngày (6 ngày trước + hôm nay).
 9. `status` trong heartbeat được validate (chuỗi tối đa 32 ký tự) nhưng không lưu.
+10. **Chính sách mặc định theo tuổi:** khi tạo trẻ (`POST /children`) hoặc khi ghép đôi tạo trẻ mới (`claim` có `birth_year`), Server tự ký một chính sách phiên bản 1 từ `ogk_shared.policy_defaults.default_rules_for_age` (tuổi = năm hiện tại trừ năm sinh; 6–11: 60/90 phút, 07:00–20:00, chặn `restricted`, `social`, `game`; từ 12: 120/180 phút, 07:00–21:00). Trẻ đã có chính sách thì không bị đổi. Trường `blocked_categories` của chính sách chọn các nhóm tên miền Agent chặn sẵn.
+11. **Sự kiện `unlock_request`** do Agent ghi khi trẻ gửi yêu cầu (subject là loại yêu cầu), nên cả 9 loại sự kiện của lược đồ đều có nguồn phát.
 
 ## Phán quyết khi triển khai
 
@@ -149,9 +151,9 @@ Khi tạo policy (`POST /policy`), Server trả 422 nếu có hơn 500 luật �
 
 ## Dashboard phụ huynh (SP6)
 
-Mở `https://<máy-chủ>:8000/` (tự chuyển tới `/dashboard/`). Là các trang tĩnh (HTML, CSS, JavaScript thuần) nằm ở `app/web/`, không cần Node hay bước build, không tải gì từ Internet.
+Mở `https://<máy-chủ>:8443/` (tự chuyển tới `/dashboard/`). Là các trang tĩnh (HTML, CSS, JavaScript thuần) nằm ở `app/web/`, không cần Node hay bước build, không tải gì từ Internet.
 
-- **Màn hình:** đăng nhập/đăng ký; danh sách con; tổng quan (biểu đồ cột theo ngày và 7 ngày, top 10 ứng dụng, top 10 tên miền, số lần bị chặn, yêu cầu của trẻ có nút đồng ý/từ chối, khóa ngay, mở khóa, cộng giờ); soạn chính sách (giờ tối đa, lưới 7x48 khung giờ, luật ứng dụng, luật tên miền, SafeSearch, mất kết nối); thiết bị (mã ghép đôi, thu hồi) và xóa dữ liệu (phải gõ lại đúng tên con); nhật ký thay đổi.
+- **Màn hình:** đăng nhập/đăng ký; danh sách con; tổng quan (biểu đồ cột theo ngày và 7 ngày, top 10 ứng dụng, top 10 tên miền, số lần bị chặn, yêu cầu của trẻ có nút đồng ý/từ chối, khóa ngay, mở khóa, cộng giờ); soạn chính sách (giờ tối đa, lưới 7x48 khung giờ, luật ứng dụng, luật tên miền, nhóm trang web chặn sẵn, SafeSearch, mất kết nối); nút Hủy mở khóa; thiết bị (mã ghép đôi, thu hồi) và xóa dữ liệu (phải gõ lại đúng tên con); nhật ký thay đổi.
 - **Bảo mật:** dùng cookie phiên HttpOnly và token CSRF của API; không lưu token ở `localStorage`. Mọi trang `/dashboard` có `Content-Security-Policy` (`script-src 'self'`, `style-src 'self'`, không nhúng khung), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. Dữ liệu từ máy chủ chỉ được chèn bằng `textContent`; một test tự động cấm `innerHTML`, `eval`, `localStorage` trong mã JavaScript.
 - **Cookie `Secure`:** truy cập bằng HTTPS (xem phần chứng chỉ). Chỉ khi thử cục bộ bằng HTTP mới đặt `OGK_COOKIE_SECURE=false`.
 - `GET /policy/history` trả thêm `rules_json` để trình soạn bắt đầu từ chính sách đang dùng.
